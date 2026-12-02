@@ -123,6 +123,7 @@ struct rn_vk_descriptor_cache {
 
 struct rn_vk_pipeline {
   VkPipeline pipeline;
+  VkPipeline stencil_pipeline;
   VkPipelineLayout layout;
   VkDescriptorSetLayout set_layout;
   struct rn_vk_descriptor_cache descriptors[RN_VK_FRAMES_IN_FLIGHT];
@@ -138,6 +139,13 @@ struct rn_vk_pipeline {
   struct rn_vertex_attribute_t source_attributes[32];
 };
 
+struct rn_vk_stencil_target {
+  VkImage image;
+  VmaAllocation allocation;
+  VkImageView view;
+  VkFramebuffer framebuffer;
+};
+
 struct rn_vk_external_target {
   bool          foreign;
   VkImage image;
@@ -145,14 +153,17 @@ struct rn_vk_external_target {
   VkFramebuffer framebuffer;
   VkExtent2D extent;
   VkFence render_fence;
+  struct rn_vk_stencil_target stencil;
+  uint64_t submission;
   bool alive;
-  bool used;
 };
 
 struct rn_vk_swap_image {
   VkImageView view;
   VkFramebuffer framebuffer;
   VkSemaphore render_done;
+  struct rn_vk_stencil_target stencil;
+  uint64_t submission;
 };
 
 struct rn_vk_managed_surface_t {
@@ -226,6 +237,10 @@ struct rn_vk_context {
   VkQueue queue;
   uint32_t queue_family;
   VkRenderPass render_pass;
+  VkRenderPass load_pass, stencil_pass;
+  VkFormat stencil_format;
+  struct rn_vk_frame_damage_t damage;
+  bool stencil_active;
   VkCommandBuffer command_buffer;
   VkCommandPool upload_pool;
   VkCommandBuffer upload_command;
@@ -302,8 +317,19 @@ static rn_result_t _result(struct rn_vk_context *ctx, VkResult status,
                            const char *op);
 static rn_result_t _create_instance(struct rn_vk_context *ctx);
 static rn_result_t _create_device(struct rn_vk_context *ctx);
-static rn_result_t _create_render_pass(struct rn_vk_context *ctx,
-                                       VkFormat format);
+static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
+                                       VkFormat stencil, VkRenderPass *out);
+static rn_result_t _create_damage_passes(struct rn_vk_context *ctx);
+static void _destroy_render_passes(struct rn_vk_context *ctx);
+static void _destroy_stencil_target(struct rn_vk_context *ctx,
+                                    struct rn_vk_stencil_target *stencil);
+static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
+                                          VkImageView color, VkExtent2D extent,
+                                          struct rn_vk_stencil_target *stencil);
+static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
+                                VkFramebuffer framebuffer,
+                                VkFramebuffer stencil, VkExtent2D extent,
+                                VkRect2D *scissor);
 static struct rn_vk_external_target *
 _external_target(struct rn_vk_context *ctx, rn_vk_target_handle_t handle);
 static void _destroy_external_targets(struct rn_vk_context *ctx);
@@ -1068,8 +1094,8 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
   return RN_OK;
 }
 
-static rn_result_t _create_render_pass(struct rn_vk_context *ctx,
-                                       VkFormat format) {
+static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
+                                       VkFormat stencil, VkRenderPass *out) {
   RN_PROFILE_SCOPE();
   /* simply creates a render pass with the specified format.
    * VK_IMAGE_LAYOUT_PRESENT_SRC_KHR is used for managed mode. */
@@ -1077,17 +1103,30 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx,
                                          ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
                                          : VK_IMAGE_LAYOUT_GENERAL;
 
-  const VkAttachmentDescription attachment = {
-      .format = format,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = ctx->mode == RN_VK_TARGET_MANAGED
-                           ? VK_IMAGE_LAYOUT_UNDEFINED
-                           : VK_IMAGE_LAYOUT_GENERAL,
-      .finalLayout = final_layout,
+  const VkAttachmentDescription attachments[] = {
+      {
+          .format = ctx->swap_format,
+          .samples = VK_SAMPLE_COUNT_1_BIT,
+          .loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD
+                         : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+          .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+          .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+          .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+          .initialLayout = load || ctx->mode == RN_VK_TARGET_EXTERNAL
+                               ? final_layout
+                               : VK_IMAGE_LAYOUT_UNDEFINED,
+          .finalLayout = final_layout,
+      },
+      {
+          .format = stencil,
+          .samples = VK_SAMPLE_COUNT_1_BIT,
+          .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+          .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+          .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+          .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+          .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+          .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      },
   };
 
   const VkAttachmentReference color = {
@@ -1095,33 +1134,205 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx,
       .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
   };
 
+  const VkAttachmentReference mask = {
+      .attachment = 1,
+      .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+  };
+  bool masked = stencil != VK_FORMAT_UNDEFINED;
+
   const VkSubpassDescription subpass = {
       .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
       .colorAttachmentCount = 1,
       .pColorAttachments = &color,
+      .pDepthStencilAttachment = masked ? &mask : NULL,
   };
 
-  const VkSubpassDependency dependency = {
-      .srcSubpass = VK_SUBPASS_EXTERNAL,
-      .dstSubpass = 0,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+  const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  const VkSubpassDependency dependencies[] = {
+      {
+          .srcSubpass = VK_SUBPASS_EXTERNAL,
+          .dstSubpass = 0,
+          .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+          .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+          .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      },
+      {
+          .srcSubpass = VK_SUBPASS_EXTERNAL,
+          .dstSubpass = 0,
+          .srcStageMask = tests,
+          .dstStageMask = tests,
+          .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+          .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+      },
   };
 
   const VkRenderPassCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-      .attachmentCount = 1,
-      .pAttachments = &attachment,
+      .attachmentCount = masked ? 2 : 1,
+      .pAttachments = attachments,
       .subpassCount = 1,
       .pSubpasses = &subpass,
-      .dependencyCount = 1,
-      .pDependencies = &dependency,
+      .dependencyCount = masked ? 2 : 1,
+      .pDependencies = dependencies,
   };
 
-  return _result(
-      ctx, vkCreateRenderPass(ctx->device, &info, NULL, &ctx->render_pass),
-      "vkCreateRenderPass");
+  return _result(ctx, vkCreateRenderPass(ctx->device, &info, NULL, out),
+                 "vkCreateRenderPass");
+}
+
+static rn_result_t _create_damage_passes(struct rn_vk_context *ctx) {
+  const VkFormat formats[] = {VK_FORMAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT,
+                              VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT};
+
+  for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); i++) {
+    VkFormatProperties properties;
+    vkGetPhysicalDeviceFormatProperties(ctx->physical_device, formats[i],
+                                        &properties);
+    if (properties.optimalTilingFeatures &
+        VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+      ctx->stencil_format = formats[i];
+      break;
+    }
+  }
+
+  if (ctx->stencil_format == VK_FORMAT_UNDEFINED) {
+    _VK_ERROR(ctx->log, "no supported stencil attachment format");
+    return RN_ERROR_BACKEND;
+  }
+
+  rn_result_t result =
+      _create_render_pass(ctx, true, VK_FORMAT_UNDEFINED, &ctx->load_pass);
+  if (result != RN_OK)
+    return result;
+
+  return _create_render_pass(ctx, true, ctx->stencil_format, &ctx->stencil_pass);
+}
+
+static void _destroy_render_passes(struct rn_vk_context *ctx) {
+  vkDestroyRenderPass(ctx->device, ctx->stencil_pass, NULL);
+  vkDestroyRenderPass(ctx->device, ctx->load_pass, NULL);
+  vkDestroyRenderPass(ctx->device, ctx->render_pass, NULL);
+}
+
+static void _destroy_stencil_target(struct rn_vk_context *ctx,
+                                    struct rn_vk_stencil_target *stencil) {
+  vkDestroyFramebuffer(ctx->device, stencil->framebuffer, NULL);
+  vkDestroyImageView(ctx->device, stencil->view, NULL);
+  if (stencil->image)
+    vmaDestroyImage(ctx->vma, stencil->image, stencil->allocation);
+
+  *stencil = (struct rn_vk_stencil_target){0};
+}
+
+static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
+                                          VkImageView color, VkExtent2D extent,
+                                          struct rn_vk_stencil_target *stencil) {
+  if (!ctx->config.prepare_damage)
+    return RN_OK;
+
+  const VkImageCreateInfo image = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = ctx->stencil_format,
+      .extent = {extent.width, extent.height, 1},
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+               VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
+  };
+  const VmaAllocationCreateInfo allocation = {
+      .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+      .preferredFlags = VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT,
+  };
+  VkResult status = vmaCreateImage(ctx->vma, &image, &allocation,
+                                   &stencil->image, &stencil->allocation, NULL);
+  if (status != VK_SUCCESS)
+    return _result(ctx, status, "vmaCreateImage(stencil)");
+
+  const VkImageViewCreateInfo view = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = stencil->image,
+      .viewType = VK_IMAGE_VIEW_TYPE_2D,
+      .format = ctx->stencil_format,
+      .subresourceRange =
+          {ctx->stencil_format == VK_FORMAT_S8_UINT
+               ? VK_IMAGE_ASPECT_STENCIL_BIT
+               : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+           0, 1, 0, 1},
+  };
+  status = vkCreateImageView(ctx->device, &view, NULL, &stencil->view);
+  if (status == VK_SUCCESS) {
+    const VkImageView attachments[] = {color, stencil->view};
+    const VkFramebufferCreateInfo framebuffer = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = ctx->stencil_pass,
+        .attachmentCount = 2,
+        .pAttachments = attachments,
+        .width = extent.width,
+        .height = extent.height,
+        .layers = 1,
+    };
+    status =
+        vkCreateFramebuffer(ctx->device, &framebuffer, NULL, &stencil->framebuffer);
+  }
+
+  if (status != VK_SUCCESS)
+    _destroy_stencil_target(ctx, stencil);
+
+  return _result(ctx, status, "stencil target resources");
+}
+
+static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
+                                VkFramebuffer framebuffer,
+                                VkFramebuffer stencil, VkExtent2D extent,
+                                VkRect2D *scissor) {
+  RN_PROFILE_SCOPE();
+  VkRect2D area = {{0, 0}, extent};
+  VkRenderPass pass = ctx->render_pass;
+  ctx->stencil_active = ctx->damage.rects && ctx->damage.count > 1;
+  if (ctx->damage.rects) {
+    pass = ctx->load_pass;
+    if (ctx->damage.count) {
+      area = ctx->damage.bounds;
+      *scissor = area;
+    } else {
+      /* an empty update still needs to release the acquired swapchain image */
+      area.extent = (VkExtent2D){1, 1};
+      scissor->extent = (VkExtent2D){0, 0};
+    }
+  }
+
+  if (ctx->stencil_active) {
+    pass = ctx->stencil_pass;
+    framebuffer = stencil;
+  }
+
+  const VkClearValue clears[] = {
+      {.color = {{0}}},
+      {.depthStencil = {0, 0}},
+  };
+  const VkRenderPassBeginInfo begin = {
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = pass,
+      .framebuffer = framebuffer,
+      .renderArea = area,
+      .clearValueCount = ctx->stencil_active ? 2 : 0,
+      .pClearValues = clears,
+  };
+  vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+
+  if (ctx->stencil_active) {
+    const VkClearAttachment mark = {
+        .aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT,
+        .clearValue = {.depthStencil = {0, 1}},
+    };
+    vkCmdClearAttachments(cmd, 1, &mark, ctx->damage.count, ctx->damage.rects);
+  }
 }
 
 static struct rn_vk_external_target *
@@ -1140,6 +1351,8 @@ static void _destroy_external_targets(struct rn_vk_context *ctx) {
 
   for (size_t i = 0; i < ctx->external_target_count; ++i) {
     struct rn_vk_external_target *target = &ctx->external_targets[i];
+
+    _destroy_stencil_target(ctx, &target->stencil);
 
     if (target->framebuffer)
       vkDestroyFramebuffer(ctx->device, target->framebuffer, NULL);
@@ -1162,6 +1375,8 @@ static void _destroy_swapchain(struct rn_vk_context *ctx) {
 
   for (uint32_t i = 0; i < surface->swap_image_count; ++i) {
     struct rn_vk_swap_image *image = &surface->swap_images[i];
+
+    _destroy_stencil_target(ctx, &image->stencil);
 
     if (image->render_done)
       vkDestroySemaphore(ctx->device, image->render_done, NULL);
@@ -1364,7 +1579,8 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
       .preTransform = capabilities.currentTransform,
       .compositeAlpha = alpha,
       .presentMode = present_mode,
-      .clipped = VK_TRUE,
+      /* the WSI may discard pixels behind other windows when clipping */
+      .clipped = ctx->config.prepare_damage ? VK_FALSE : VK_TRUE,
   };
 
   /* Called only after vkDeviceWaitIdle, which is called before, by the caller
@@ -1412,6 +1628,7 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
 
   memset(surface->swap_images, 0, image_count * sizeof(*surface->swap_images));
   surface->swap_image_count = image_count;
+  rn_result_t stencil_result = RN_OK;
 
   for (uint32_t i = 0; i < image_count; ++i) {
     struct rn_vk_swap_image *target = &surface->swap_images[i];
@@ -1452,6 +1669,11 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
     if (status != VK_SUCCESS)
       break;
 
+    stencil_result = _create_stencil_target(ctx, target->view, extent,
+                                            &target->stencil);
+    if (stencil_result != RN_OK)
+      break;
+
     const VkSemaphoreCreateInfo semaphore_info = {
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
     };
@@ -1467,9 +1689,11 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
   /* destroy temp images */
   ctx->alloc->free(images, ctx->alloc->ctx);
 
-  if (status != VK_SUCCESS) {
+  if (status != VK_SUCCESS || stencil_result != RN_OK) {
     _destroy_swapchain(ctx);
-    return _result(ctx, status, "swapchain image resources");
+    return stencil_result != RN_OK
+               ? stencil_result
+               : _result(ctx, status, "swapchain image resources");
   }
 
   surface->swap_extent = extent;
@@ -1734,6 +1958,8 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
   }
 
   VkFramebuffer framebuffer = VK_NULL_HANDLE;
+  VkFramebuffer stencil = VK_NULL_HANDLE;
+  uint64_t submission = 0;
 
   VkExtent2D extent = {0};
 
@@ -1810,7 +2036,11 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
 
     /* get the framebuffer of the swapchain image at the current, returned
      * index. */
-    framebuffer = surface->swap_images[surface->image_index].framebuffer;
+    const struct rn_vk_swap_image *image =
+        &surface->swap_images[surface->image_index];
+    framebuffer = image->framebuffer;
+    stencil = image->stencil.framebuffer;
+    submission = image->submission;
     extent = surface->swap_extent;
 
   } else {
@@ -1835,6 +2065,8 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     }
 
     framebuffer = target->framebuffer;
+    stencil = target->stencil.framebuffer;
+    submission = target->submission;
     extent = target->extent;
   }
 
@@ -1863,9 +2095,10 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     const VkImageMemoryBarrier acquire = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = 0,
-        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        .oldLayout =
-            target->used ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .oldLayout = target->submission ? VK_IMAGE_LAYOUT_GENERAL
+                                       : VK_IMAGE_LAYOUT_UNDEFINED,
         .newLayout = VK_IMAGE_LAYOUT_GENERAL,
         .srcQueueFamilyIndex = target->foreign ? VK_QUEUE_FAMILY_FOREIGN_EXT
                                                : VK_QUEUE_FAMILY_EXTERNAL_KHR,
@@ -1884,6 +2117,14 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                          NULL, 0, NULL, 1, &acquire);
   }
 
+  ctx->damage = (struct rn_vk_frame_damage_t){0};
+  if (ctx->config.prepare_damage) {
+    struct rn_vk_frame_damage_t damage =
+        ctx->config.prepare_damage(ctx->config.user, extent, submission);
+    if (submission)
+      ctx->damage = damage;
+  }
+
   result = _prepare_frame_waits(ctx, frame);
   if (result != RN_OK)
     return result;
@@ -1891,19 +2132,8 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
   if (result != RN_OK)
     return result;
 
-  /* render pass is began for both managed and external mode */
-
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: Begin render pass");
-    const VkRenderPassBeginInfo pass = {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = ctx->render_pass,
-        .framebuffer = framebuffer,
-        .renderArea = {{0, 0}, extent},
-    };
-
-    vkCmdBeginRenderPass(frame->command, &pass, VK_SUBPASS_CONTENTS_INLINE);
-
     ctx->command_buffer = frame->command;
     ctx->frame_extent = extent;
     ctx->frame_active = true;
@@ -1935,13 +2165,14 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
         scissor.extent.height = extent.height - y;
     }
 
-  const VkViewport viewport = {
-      (float)x, (float)y, (float)width, (float)height, 0.0f, 1.0f,
-  };
+    _begin_output_pass(ctx, frame->command, framebuffer, stencil, extent,
+                       &scissor);
 
-  vkCmdSetViewport(frame->command, 0, 1, &viewport);
-  vkCmdSetScissor(frame->command, 0, 1, &scissor);
-
+    const VkViewport viewport = {
+        (float)x, (float)y, (float)width, (float)height, 0.0f, 1.0f,
+    };
+    vkCmdSetViewport(frame->command, 0, 1, &viewport);
+    vkCmdSetScissor(frame->command, 0, 1, &scissor);
   }
 
   return RN_OK;
@@ -1967,30 +2198,18 @@ static rn_result_t _clear_color(void *backend_ctx, rn_color_t color) {
       .layerCount = 1,
   };
 
-  vkCmdClearAttachments(ctx->command_buffer, 1, &attachment, 1, &region);
+  if (!ctx->damage.rects)
+    vkCmdClearAttachments(ctx->command_buffer, 1, &attachment, 1, &region);
+  else if (ctx->damage.count)
+    vkCmdClearAttachments(ctx->command_buffer, 1, &attachment,
+                          ctx->damage.count, ctx->damage.rects);
+
   return RN_OK;
 }
 
 static rn_result_t _clear_color_buffer(void *backend_ctx) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_context *ctx = backend_ctx;
-
-  if (!ctx || !ctx->frame_active)
-    return RN_ERROR_BAD_STATE;
-
-  const VkClearAttachment attachment = {
-      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-      .colorAttachment = 0,
-  };
-
-  const VkClearRect region = {
-      .rect = {{0, 0}, ctx->frame_extent},
-      .baseArrayLayer = 0,
-      .layerCount = 1,
-  };
-
-  vkCmdClearAttachments(ctx->command_buffer, 1, &attachment, 1, &region);
-  return RN_OK;
+  return _clear_color(backend_ctx, (rn_color_t){0});
 }
 
 static rn_result_t _end_frame(void *backend_ctx) {
@@ -2038,7 +2257,6 @@ static rn_result_t _end_frame(void *backend_ctx) {
         frame->command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &release);
 
-    target->used = true;
   }
 
   /* end the command buffer, in all modes */
@@ -2109,13 +2327,17 @@ static rn_result_t _end_frame(void *backend_ctx) {
 
   frame->shm_pending = false;
 
-  if (target)
+  frame->submission = ++ctx->submitted;
+  if (target) {
     target->render_fence = frame->fence;
+    target->submission = frame->submission;
+  } else {
+    surface->swap_images[surface->image_index].submission = frame->submission;
+  }
 
   frame->render_fence_pending = ctx->config.enable_render_fence_export;
 
   _dmabuf_release_pending(ctx);
-  frame->submission = ++ctx->submitted;
   ctx->frame_submitted = true;
   ctx->frame_index = (ctx->frame_index + 1) % RN_VK_FRAMES_IN_FLIGHT;
 
@@ -2627,7 +2849,7 @@ _create_pipeline_samplers(void *backend_ctx,
       .pDynamicStates = dynamic_states,
   };
 
-  const VkGraphicsPipelineCreateInfo create_info = {
+  VkGraphicsPipelineCreateInfo create_info = {
       .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
       .stageCount = 2,
       .pStages = stages,
@@ -2646,6 +2868,28 @@ _create_pipeline_samplers(void *backend_ctx,
 
   VkResult status = vkCreateGraphicsPipelines(
       ctx->device, VK_NULL_HANDLE, 1, &create_info, NULL, &pipeline.pipeline);
+  if (status == VK_SUCCESS && ctx->stencil_pass) {
+    const VkStencilOpState test = {
+        .failOp = VK_STENCIL_OP_KEEP,
+        .passOp = VK_STENCIL_OP_KEEP,
+        .depthFailOp = VK_STENCIL_OP_KEEP,
+        .compareOp = VK_COMPARE_OP_EQUAL,
+        .compareMask = 1,
+        .reference = 1,
+    };
+    const VkPipelineDepthStencilStateCreateInfo mask = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .stencilTestEnable = VK_TRUE,
+        .front = test,
+        .back = test,
+    };
+    create_info.renderPass = ctx->stencil_pass;
+    create_info.pDepthStencilState = &mask;
+    status = vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+                                       &create_info, NULL,
+                                       &pipeline.stencil_pipeline);
+  }
+
   vkDestroyShaderModule(ctx->device, fragment_module, NULL);
   vkDestroyShaderModule(ctx->device, vertex_module, NULL);
   result = _result(ctx, status, "vkCreateGraphicsPipelines");
@@ -2680,6 +2924,9 @@ _create_pipeline_samplers(void *backend_ctx,
   return RN_OK;
 
 fail:
+
+  if (pipeline.stencil_pipeline)
+    vkDestroyPipeline(ctx->device, pipeline.stencil_pipeline, NULL);
 
   if (pipeline.pipeline)
     vkDestroyPipeline(ctx->device, pipeline.pipeline, NULL);
@@ -2803,6 +3050,7 @@ static void _destroy_pipeline(void *backend_ctx, rn_pipeline_handle_t handle) {
     }
   }
 
+  vkDestroyPipeline(ctx->device, pipeline->stencil_pipeline, NULL);
   vkDestroyPipeline(ctx->device, pipeline->pipeline, NULL);
   vkDestroyPipelineLayout(ctx->device, pipeline->layout, NULL);
   vkDestroyDescriptorSetLayout(ctx->device, pipeline->set_layout, NULL);
@@ -2824,10 +3072,13 @@ static rn_result_t _set_pipeline(void *backend_ctx,
 
   if (!pipeline)
     return RN_ERROR_INVALID_ARGUMENT;
+
+  VkPipeline variant =
+      ctx->stencil_active ? pipeline->stencil_pipeline : pipeline->pipeline;
   vkCmdBindPipeline(ctx->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    pipeline->pipeline);
+                    variant);
   ctx->pipeline = handle;
-  ctx->bound_pipeline = pipeline->pipeline;
+  ctx->bound_pipeline = variant;
   return RN_OK;
 }
 
@@ -3120,11 +3371,15 @@ _draw_indexed_instanced(void *backend_ctx,
   rn_result_t result = _sampling_pipeline(ctx, &pipeline);
   if (result != RN_OK)
     return result;
-  if (ctx->bound_pipeline != pipeline->pipeline) {
+
+  VkPipeline variant =
+      ctx->stencil_active ? pipeline->stencil_pipeline : pipeline->pipeline;
+  if (ctx->bound_pipeline != variant) {
     vkCmdBindPipeline(ctx->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      pipeline->pipeline);
-    ctx->bound_pipeline = pipeline->pipeline;
+                      variant);
+    ctx->bound_pipeline = variant;
   }
+
   result = _descriptor_for_draw(ctx, pipeline, &set);
 
   if (result != RN_OK)
@@ -3651,7 +3906,11 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t *impl,
       ctx->swap_format == VK_FORMAT_UNDEFINED)
     ctx->swap_format = VK_FORMAT_B8G8R8A8_UNORM;
 
-  if (_create_render_pass(ctx, ctx->swap_format) != RN_OK)
+  if (_create_render_pass(ctx, false, VK_FORMAT_UNDEFINED, &ctx->render_pass) !=
+      RN_OK)
+    goto failed;
+
+  if (ctx->config.prepare_damage && _create_damage_passes(ctx) != RN_OK)
     goto failed;
 
   if (_create_frame_commands(ctx) != RN_OK)
@@ -3736,14 +3995,12 @@ failed:
   if (ctx->device)
     _destroy_frame_commands(ctx);
 
-  if (ctx->vma)
-    vmaDestroyAllocator(ctx->vma);
-
   if (ctx->device) {
     _destroy_external_targets(ctx);
+    _destroy_render_passes(ctx);
 
-    if (ctx->render_pass)
-      vkDestroyRenderPass(ctx->device, ctx->render_pass, NULL);
+    if (ctx->vma)
+      vmaDestroyAllocator(ctx->vma);
 
     vkDestroyDevice(ctx->device, NULL);
   }
@@ -3812,9 +4069,6 @@ void rn_vk_backend_fini(struct rn_backend_impl_t *backend,
 
   _destroy_frame_commands(ctx);
 
-  if (ctx->vma)
-    vmaDestroyAllocator(ctx->vma);
-
   while (ctx->surfaces) {
     ctx->current_surface = ctx->surfaces;
     ctx->surfaces = ctx->surfaces->next;
@@ -3825,8 +4079,10 @@ void rn_vk_backend_fini(struct rn_backend_impl_t *backend,
 
   _destroy_external_targets(ctx);
 
-  if (ctx->render_pass)
-    vkDestroyRenderPass(ctx->device, ctx->render_pass, NULL);
+  if (ctx->vma)
+    vmaDestroyAllocator(ctx->vma);
+
+  _destroy_render_passes(ctx);
   vkDestroyDevice(ctx->device, NULL);
   vkDestroyInstance(ctx->instance, NULL);
 
@@ -4203,6 +4459,14 @@ rn_vk_target_register(struct rn_state_t *state,
     return _result(ctx, status, "vkCreateFramebuffer(external target)");
   }
 
+  rn_result_t result = _create_stencil_target(ctx, target.view, target.extent,
+                                              &target.stencil);
+  if (result != RN_OK) {
+    vkDestroyFramebuffer(ctx->device, target.framebuffer, NULL);
+    vkDestroyImageView(ctx->device, target.view, NULL);
+    return result;
+  }
+
   target.alive = true;
   *out_target = (rn_vk_target_handle_t)ctx->external_target_count;
   ctx->external_targets[ctx->external_target_count++] = target;
@@ -4341,6 +4605,7 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t *state,
   if (result != RN_OK)
     return result;
 
+  _destroy_stencil_target(ctx, &target->stencil);
   vkDestroyFramebuffer(ctx->device, target->framebuffer, NULL);
   vkDestroyImageView(ctx->device, target->view, NULL);
   memset(target, 0, sizeof(*target));

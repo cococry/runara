@@ -38,6 +38,12 @@ struct rn_vk_surface_impl_t {
   bool allow_vsync_fallback;
 };
 
+struct rn_vk_frame_damage_t {
+  const VkClearRect *rects;
+  uint32_t count;
+  VkRect2D bounds;
+};
+
 /* Specifies options for Vulkan initialization */
 struct rn_vk_init_options_t {
   /* Selects managed window presentation or host-owned external images. */
@@ -72,6 +78,17 @@ struct rn_vk_init_options_t {
    * Initialization fails if the device cannot export sync-file semaphores.
    * We reject this option in managed mode. */
   bool enable_render_fence_export;
+
+  /* Called after selecting the render image, before recording the render pass.
+   * Texture uploads and acquisitions for this frame may be queued here.
+   * last_submission is the submission ID of this image's previous frame, or
+   * zero for a fresh image. Return NULL rects for a full redraw. Otherwise,
+   * supply disjoint rectangles in framebuffer coordinates with baseArrayLayer
+   * zero and layerCount one, valid through rn_end(), and their bounding box.
+   * Zero count leaves the image unchanged. A fresh image always requires a
+   * full redraw. */
+  struct rn_vk_frame_damage_t (*prepare_damage)(void *user, VkExtent2D extent,
+                                                uint64_t last_submission);
 };
 
 /* Describes all Vulkan native handles managed by Runara */
