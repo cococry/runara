@@ -40,8 +40,15 @@ runara_deps = [
   dep_m,
 ]
 
-# Embedders may supply their CPU profiler without coupling Runara to Tracy.
-# An empty/missing adapter retains the dependency-free no-op hooks.
+runara_modules = get_option('modules')
+runara_module_headers = []
+runara_module_requires = []
+runara_module_libraries = []
+
+foreach module : runara_modules
+  subdir('src/modules/' + module)
+endforeach
+
 runara_profiler = dependency('runara-profiling', required: false)
 if not runara_profiler.found()
   runara_profiler = declare_dependency()
@@ -111,6 +118,7 @@ runara_cflags += get_option('c_args')
 runara_lib = static_library(
   'runara',
   sources: runara_sources,
+  link_whole: runara_module_libraries,
   include_directories: runara_includes,
   dependencies: runara_deps + [runara_profiler],
   c_args: runara_cflags,
@@ -120,17 +128,21 @@ runara_lib = static_library(
 runara_dep = declare_dependency(
   link_with: runara_lib,
   include_directories: runara_includes,
-  # Keep profiler compile definitions private; only its link requirements
-  # belong to consumers of this static library.
   dependencies: runara_deps + [runara_profiler.partial_dependency(
     link_args: true, links: true,
   )],
 )
 
-install_subdir(
-  'include/runara',
-  install_dir: get_option('includedir'),
+install_headers(
+  'include/runara/runara.h',
+  'include/runara/opengl.h',
+  'include/runara/vulkan.h',
+  subdir: 'runara',
 )
+
+if runara_module_headers.length() > 0
+  install_headers(runara_module_headers, subdir: 'runara')
+endif
 
 runara_pc = import('pkgconfig')
 
@@ -140,8 +152,9 @@ runara_pc.generate(
   description: 'Runara backend-independent 2D rendering library',
   version: meson.project_version(),
   libraries: runara_lib,
-  subdirs: 'runara',
+  subdirs: ['.', 'runara'],
   requires: ['cglm'],
+  requires_private: runara_module_requires,
 )
 
 if get_option('examples')
@@ -163,6 +176,7 @@ summary(
     'OpenGL backend': build_opengl,
     'Vulkan backend': build_vulkan,
     'Examples': get_option('examples'),
+    'Modules': runara_modules,
   },
   section: 'Runara configuration',
   bool_yn: true,

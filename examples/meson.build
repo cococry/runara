@@ -1,33 +1,46 @@
 example_sources = []
 
 if get_option('glfw-examples')
-  example_sources += [
-    'image-gl',
-    'multi-image-gl',
-    'multi-image-vk',
-    'image-vk',
-    'rect-gl',
-    'rect-vk',
-    'rect-benchmark-vk',
-    'multi-window-vk',
-    'custom-log-gl',
-    'custom-shader-gl',
-    'custom-shader-vk',
-  ]
+  if build_opengl
+    example_sources += [
+      'image-gl',
+      'multi-image-gl',
+      'rect-gl',
+      'custom-log-gl',
+      'custom-shader-gl',
+    ]
+  endif
+
+  if build_vulkan
+    example_sources += [
+      'multi-image-vk',
+      'image-vk',
+      'rect-vk',
+      'rect-benchmark-vk',
+      'multi-window-vk',
+      'custom-shader-vk',
+    ]
+  endif
 endif
 
 if get_option('x11-examples')
-  example_sources += [
-    'image-gl-x11',
-    'image-vk-x11',
-  ]
+  if build_opengl
+    example_sources += ['image-gl-x11']
+  endif
+
+  if build_vulkan
+    example_sources += ['image-vk-x11']
+  endif
 endif
 
 if get_option('sdl-examples')
-  example_sources += [
-    'rect-gl-sdl',
-    'rect-vk-sdl',
-  ]
+  if build_opengl
+    example_sources += ['rect-gl-sdl']
+  endif
+
+  if build_vulkan
+    example_sources += ['rect-vk-sdl']
+  endif
 endif
 
 configure_file(
@@ -45,6 +58,22 @@ configure_file(
 dep_glfw = dependency('glfw3', required: get_option('glfw-examples'))
 dep_x11 = dependency('x11', required: get_option('x11-examples'))
 dep_sdl2 = dependency('sdl2', required: get_option('sdl-examples'))
+
+if get_option('glfw-examples') and build_opengl and 'text' in runara_modules
+  configure_file(
+    input: 'IosevkaNerdFont-Regular.ttf',
+    output: 'IosevkaNerdFont-Regular.ttf',
+    copy: true,
+  )
+
+  executable(
+    'runara-text-gl',
+    'text-gl.c',
+    dependencies: [runara_dep, dep_glfw],
+    c_args: ['-DRN_TEXT_EXAMPLE_FONT="' + meson.current_build_dir() + '/IosevkaNerdFont-Regular.ttf' + '"'],
+    install: false,
+  )
+endif
 
 foreach name : example_sources
   deps = [runara_dep]

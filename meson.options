@@ -1,4 +1,12 @@
 option(
+  'modules',
+  type: 'array',
+  choices: ['text'],
+  value: [],
+  description: 'Optional Runara modules to compile and install'
+)
+
+option(
   'examples',
   type: 'boolean',
   value: false,
