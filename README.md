@@ -7,7 +7,6 @@ It implements an instanced batch renderer that efficiently draws queued lists of
 manner. One can upload texture data into Runara's managed texture atlas or to directly to a dedicated texture.  
 
 ---
-
 <br>
 
 ## Features
