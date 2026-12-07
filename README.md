@@ -1,4 +1,4 @@
-<img align="left" style="width:100px" src="https://github.com/cococry/runara/blob/master/branding/logo.png" width="100px">
+r<img align="left" style="width:100px" src="https://github.com/cococry/runara/blob/master/branding/logo.png" width="100px">
 
 **Runara is a simple, well documented, bloatless 2D rendering library**
 
@@ -105,7 +105,7 @@ int main(void) {
 
 ## Building and installing
 
-Runara 2.0 uses **Meson** as its build system and supports both OpenGL and Vulkan rendering backends.
+Since 2.0, Runara uses **Meson** as its build system and supports both OpenGL and Vulkan rendering backends.
 
 Make sure you have the following build dependencies installed before building Runara:
 
