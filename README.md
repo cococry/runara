@@ -3,8 +3,12 @@
 **Runara is a simple, well documented, bloatless 2D rendering library**
 
 Runara is a high level abstraction over both Vulkan and OpenGL that renders and manages 2D textures and rectangles. 
-It implements an instanced batch renderer that efficiently draws queued lists of textures and rectangles in an immediate-mode
-manner. One can upload texture data into Runara's managed texture atlas or to directly to a dedicated texture.  
+It implements an **instanced batch renderer** that efficiently draws queued lists of textures and rectangles in an **immediate-mode
+manner**. One can upload texture data into Runara's managed texture atlas or to directly to a dedicated texture. 
+
+
+Runara also implements a sophisticated **2D text engine** that supports layouting, fallback fonts, bidi, unicode rendering, colored emojis, 
+ligatures via text shaping & more. The text engine is an optional module that can be enabled if needed.  
 
 ---
 <br>
@@ -16,6 +20,7 @@ manner. One can upload texture data into Runara's managed texture atlas or to di
 - Optimized 3D texture atlas
 - **Highly embeddable**; does not force any display platform  
 - Ability to supply [custom shaders](https://github.com/cococry/runara/blob/master/examples/custom-shader-gl.c)
+- Sophisticated but optional [text subsystem](https://github.com/cococry/runara/tree/master/src/modules/text)
 
 ## Example using GLFW & OpenGL
 
@@ -153,6 +158,11 @@ Or:
 
 ```console
 meson setup build -Dbackends=vulkan -Dexamples=false
+```
+
+You can also opt-in to build and use the text module:
+```console
+meson setup build -Dmodules=text
 ```
 
 ### Running examples
