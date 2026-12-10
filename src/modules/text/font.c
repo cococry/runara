@@ -22,54 +22,54 @@
 #endif
 
 struct rn_text_font_slot_t {
-  char *path;
-  uint32_t size, index, raster_size;
-  FT_Face face;
+  char      *path;
+  uint32_t   size, index, raster_size;
+  FT_Face    face;
   hb_font_t *hb;
-  float scale;
-  bool attempted;
+  float      scale;
+  bool       attempted;
 };
 
 struct rn_text_font_source_t {
   FILE *file;
   struct rn_text_font_table_t {
-    uint32_t key, offset, length;
+    uint32_t   key, offset, length;
     hb_blob_t *blob;
   } *tables;
 };
 
 struct rn_text_font_manager_t {
-  FT_Library library;
+  FT_Library                   library;
   struct rn_text_font_slot_t **slots;
   struct {
-    char *key;
+    char                 *key;
     rn_text_font_handle_t value;
   } *handles;
   struct {
-    char *key;
+    char      *key;
     hb_face_t *value;
   } *sources;
   struct {
-    uint64_t key;
+    uint64_t                key;
     struct rn_text_glyph_t *value;
   } *glyphs;
 };
 
-static char *_font_key(const char *path, uint32_t size, uint32_t index);
-static uint32_t _font_u32(const uint8_t *bytes);
-static void _font_source_free(void *data);
+static char      *_font_key(const char *path, uint32_t size, uint32_t index);
+static uint32_t   _font_u32(const uint8_t *bytes);
+static void       _font_source_free(void *data);
 static hb_blob_t *_font_table(hb_face_t *face, hb_tag_t tag, void *data);
 static hb_face_t *_font_source(struct rn_text_font_manager_t *manager,
                                const char *path, uint32_t index);
-static struct rn_text_font_slot_t *
+static struct rn_text_font_slot_t                    *
 _font_open(struct rn_text_font_manager_t *manager,
-           rn_text_font_handle_t handle);
-static uint8_t *_font_resize(const uint8_t *pixels, uint32_t width,
-                             uint32_t height, uint32_t new_width,
-                             uint32_t new_height);
+                              rn_text_font_handle_t          handle);
+static uint8_t    *_font_resize(const uint8_t *pixels, uint32_t width,
+                                uint32_t height, uint32_t new_width,
+                                uint32_t new_height);
 static rn_result_t _font_rasterize(struct rn_text_font_slot_t *slot,
-                                   uint32_t index,
-                                   struct rn_text_glyph_t **out);
+                                   uint32_t                    index,
+                                   struct rn_text_glyph_t    **out);
 
 static char *_font_key(const char *path, uint32_t size, uint32_t index) {
   size_t length = strlen(path);
@@ -103,7 +103,7 @@ static void _font_source_free(void *data) {
 static hb_blob_t *_font_table(hb_face_t *face, hb_tag_t tag, void *data) {
   (void)face;
   struct rn_text_font_source_t *source = data;
-  ptrdiff_t index = hmgeti(source->tables, tag);
+  ptrdiff_t                     index = hmgeti(source->tables, tag);
   if (index < 0)
     return hb_blob_get_empty();
 
@@ -146,8 +146,8 @@ static hb_face_t *_font_source(struct rn_text_font_manager_t *manager,
   }
 
   uint8_t header[16];
-  bool valid = !fseek(file, 0, SEEK_END);
-  long length = valid ? ftell(file) : -1;
+  bool    valid = !fseek(file, 0, SEEK_END);
+  long    length = valid ? ftell(file) : -1;
   valid = valid && length >= 12 && !fseek(file, 0, SEEK_SET) &&
           fread(header, 1, 12, file) == 12;
   /* collection table offsets still refer to the start of the whole file */
@@ -169,7 +169,7 @@ static hb_face_t *_font_source(struct rn_text_font_manager_t *manager,
   }
 
   hb_face_t *face = NULL;
-  uint32_t signature = _font_u32(header);
+  uint32_t   signature = _font_u32(header);
   if (signature == 0x00010000 || signature == HB_TAG('O', 'T', 'T', 'O') ||
       signature == HB_TAG('t', 'r', 'u', 'e') ||
       signature == HB_TAG('t', 'y', 'p', '1')) {
@@ -232,7 +232,7 @@ static hb_face_t *_font_source(struct rn_text_font_manager_t *manager,
 
 static struct rn_text_font_slot_t *
 _font_open(struct rn_text_font_manager_t *manager,
-           rn_text_font_handle_t handle) {
+           rn_text_font_handle_t          handle) {
   if (!manager || handle >= (uint64_t)arrlen(manager->slots))
     return NULL;
 
@@ -249,7 +249,7 @@ _font_open(struct rn_text_font_manager_t *manager,
   slot->raster_size = slot->size;
   if (face->num_fixed_sizes > 0) {
     /* prefer the smallest strike above the request, then the largest below */
-    int best = -1;
+    int      best = -1;
     uint32_t best_size = 0;
     for (int i = 0; i < face->num_fixed_sizes; i++) {
       uint32_t size = face->available_sizes[i].height > 0
@@ -305,10 +305,10 @@ static uint8_t *_font_resize(const uint8_t *pixels, uint32_t width,
   float rx = fmaxf(sx, 1), ry = fmaxf(sy, 1);
   for (uint32_t y = 0; y < new_height; y++) {
     float cy = (y + 0.5f) * sy - 0.5f;
-    int first_y = (int)ceilf(cy - ry), last_y = (int)floorf(cy + ry);
+    int   first_y = (int)ceilf(cy - ry), last_y = (int)floorf(cy + ry);
     for (uint32_t x = 0; x < new_width; x++) {
       float cx = (x + 0.5f) * sx - 0.5f;
-      int first_x = (int)ceilf(cx - rx), last_x = (int)floorf(cx + rx);
+      int   first_x = (int)ceilf(cx - rx), last_x = (int)floorf(cx + rx);
       float sum[4] = {0}, weight = 0;
       for (int iy = first_y; iy <= last_y; iy++) {
         if (iy < 0 || (uint32_t)iy >= height)
@@ -319,7 +319,7 @@ static uint8_t *_font_resize(const uint8_t *pixels, uint32_t width,
           if (ix < 0 || (uint32_t)ix >= width)
             continue;
 
-          float w = wy * fmaxf(0, 1 - fabsf(ix - cx) / rx);
+          float          w = wy * fmaxf(0, 1 - fabsf(ix - cx) / rx);
           const uint8_t *pixel = pixels + ((size_t)iy * width + ix) * 4;
           for (int c = 0; c < 4; c++) {
             sum[c] += pixel[c] * w;
@@ -340,8 +340,8 @@ static uint8_t *_font_resize(const uint8_t *pixels, uint32_t width,
 }
 
 static rn_result_t _font_rasterize(struct rn_text_font_slot_t *slot,
-                                   uint32_t index,
-                                   struct rn_text_glyph_t **out) {
+                                   uint32_t                    index,
+                                   struct rn_text_glyph_t    **out) {
   FT_Int32 flags = FT_LOAD_RENDER;
   if (slot->face->num_fixed_sizes > 0)
     flags |= FT_LOAD_COLOR;
@@ -350,8 +350,8 @@ static rn_result_t _font_rasterize(struct rn_text_font_slot_t *slot,
     return RN_ERROR_BACKEND;
 
   FT_GlyphSlot glyph = slot->face->glyph;
-  FT_Bitmap *bitmap = &glyph->bitmap;
-  uint32_t width = bitmap->width, height = bitmap->rows;
+  FT_Bitmap   *bitmap = &glyph->bitmap;
+  uint32_t     width = bitmap->width, height = bitmap->rows;
   if ((uint64_t)width * height > SIZE_MAX / 4)
     return RN_ERROR_OVERFLOW;
 
@@ -481,7 +481,7 @@ void rn_text_font_manager_fini(struct rn_text_font_manager_t *manager) {
 
 rn_result_t rn_text_font_load(struct rn_text_font_manager_t *manager,
                               const char *path, uint32_t size,
-                              uint32_t face_index,
+                              uint32_t               face_index,
                               rn_text_font_handle_t *font) {
   if (!manager || !path || !*path || !font || !size || size > INT_MAX / 64 ||
       face_index > INT_MAX)
@@ -505,7 +505,7 @@ rn_result_t rn_text_font_load(struct rn_text_font_manager_t *manager,
 
   /* registration stays lazy; rasterization opens the face on first use */
   struct rn_text_font_slot_t *slot = calloc(1, sizeof(*slot));
-  char *copy = malloc(strlen(path) + 1);
+  char                       *copy = malloc(strlen(path) + 1);
   if (!slot || !copy) {
     free(slot);
     free(copy);
@@ -534,9 +534,8 @@ rn_result_t rn_text_font_at_size(struct rn_text_font_manager_t *manager,
   return rn_text_font_load(manager, slot->path, size, slot->index, resized);
 }
 
-rn_result_t
-rn_text_font_is_scalable(struct rn_text_font_manager_t *manager,
-                              rn_text_font_handle_t font) {
+rn_result_t rn_text_font_is_scalable(struct rn_text_font_manager_t *manager,
+                                     rn_text_font_handle_t          font) {
   struct rn_text_font_slot_t *slot = _font_open(manager, font);
   if (!slot)
     return RN_ERROR_INVALID_ARGUMENT;
@@ -545,7 +544,7 @@ rn_text_font_is_scalable(struct rn_text_font_manager_t *manager,
 }
 
 rn_result_t rn_text_font_metrics(struct rn_text_font_manager_t *manager,
-                                 rn_text_font_handle_t font,
+                                 rn_text_font_handle_t          font,
                                  struct rn_text_font_metrics_t *metrics) {
   if (!metrics)
     return RN_ERROR_INVALID_ARGUMENT;
@@ -555,7 +554,7 @@ rn_result_t rn_text_font_metrics(struct rn_text_font_manager_t *manager,
     return RN_ERROR_INVALID_ARGUMENT;
 
   FT_Size_Metrics m = slot->face->size->metrics;
-  FT_Pos height =
+  FT_Pos          height =
       m.height > m.ascender - m.descender ? m.height : m.ascender - m.descender;
   *metrics = (struct rn_text_font_metrics_t){
       .requested_size = slot->size,
@@ -570,8 +569,8 @@ rn_result_t rn_text_font_metrics(struct rn_text_font_manager_t *manager,
 }
 
 rn_result_t rn_text_font_requested_size(struct rn_text_font_manager_t *manager,
-                                        rn_text_font_handle_t font,
-                                        uint32_t *size) {
+                                        rn_text_font_handle_t          font,
+                                        uint32_t                      *size) {
   if (!manager || !size || font >= (uint64_t)arrlen(manager->slots))
     return RN_ERROR_INVALID_ARGUMENT;
 
@@ -580,8 +579,8 @@ rn_result_t rn_text_font_requested_size(struct rn_text_font_manager_t *manager,
 }
 
 rn_result_t rn_text_font_ascender(struct rn_text_font_manager_t *manager,
-                                  rn_text_font_handle_t font,
-                                  int32_t *ascender) {
+                                  rn_text_font_handle_t          font,
+                                  int32_t                       *ascender) {
   if (!ascender)
     return RN_ERROR_INVALID_ARGUMENT;
 
@@ -594,8 +593,8 @@ rn_result_t rn_text_font_ascender(struct rn_text_font_manager_t *manager,
 }
 
 rn_result_t rn_text_font_descender(struct rn_text_font_manager_t *manager,
-                                   rn_text_font_handle_t font,
-                                   int32_t *descender) {
+                                   rn_text_font_handle_t          font,
+                                   int32_t                       *descender) {
   if (!descender)
     return RN_ERROR_INVALID_ARGUMENT;
 
@@ -608,8 +607,8 @@ rn_result_t rn_text_font_descender(struct rn_text_font_manager_t *manager,
 }
 
 rn_result_t rn_text_font_line_height(struct rn_text_font_manager_t *manager,
-                                     rn_text_font_handle_t font,
-                                     int32_t *height) {
+                                     rn_text_font_handle_t          font,
+                                     int32_t                       *height) {
   if (!height)
     return RN_ERROR_INVALID_ARGUMENT;
 
@@ -658,7 +657,7 @@ rn_text_font_get_or_load_glyph(struct rn_text_font_manager_t *manager,
   if (!slot)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  uint64_t key = (uint64_t)font << 32 | glyph_index;
+  uint64_t  key = (uint64_t)font << 32 | glyph_index;
   ptrdiff_t found = hmgeti(manager->glyphs, key);
   if (found >= 0) {
     *glyph = manager->glyphs[found].value;
@@ -666,7 +665,7 @@ rn_text_font_get_or_load_glyph(struct rn_text_font_manager_t *manager,
   }
 
   struct rn_text_glyph_t *loaded;
-  rn_result_t result = _font_rasterize(slot, glyph_index, &loaded);
+  rn_result_t             result = _font_rasterize(slot, glyph_index, &loaded);
   if (result != RN_OK)
     return result;
 
@@ -700,8 +699,8 @@ rn_result_t rn_text_font_shape_text_with_props(
     return RN_ERROR_OUT_OF_MEMORY;
   }
 
-  unsigned length_out;
-  hb_glyph_info_t *infos = hb_buffer_get_glyph_infos(buffer, &length_out);
+  unsigned             length_out;
+  hb_glyph_info_t     *infos = hb_buffer_get_glyph_infos(buffer, &length_out);
   hb_glyph_position_t *positions = hb_buffer_get_glyph_positions(buffer, NULL);
   struct rn_text_shaped_glyph_t *out =
       length_out ? malloc((size_t)length_out * sizeof(*out)) : NULL;
@@ -732,7 +731,7 @@ void rn_text_font_shaped_glyphs_free(struct rn_text_shaped_glyph_t *glyphs) {
 }
 
 rn_result_t rn_text_font_supports_text(struct rn_text_font_manager_t *manager,
-                                       rn_text_font_handle_t font,
+                                       rn_text_font_handle_t          font,
                                        const char *text, size_t length,
                                        uint8_t bidi_level, uint32_t script_tag,
                                        bool *supported) {
@@ -746,7 +745,7 @@ rn_result_t rn_text_font_supports_text(struct rn_text_font_manager_t *manager,
   if (!source)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  hb_font_t *probe = hb_font_create(source);
+  hb_font_t   *probe = hb_font_create(source);
   hb_buffer_t *buffer = hb_buffer_create();
   if (probe == hb_font_get_empty()) {
     hb_font_destroy(probe);
@@ -764,7 +763,7 @@ rn_result_t rn_text_font_supports_text(struct rn_text_font_manager_t *manager,
   hb_shape(probe, buffer, NULL, 0);
   rn_result_t result =
       hb_buffer_allocation_successful(buffer) ? RN_OK : RN_ERROR_OUT_OF_MEMORY;
-  unsigned count;
+  unsigned         count;
   hb_glyph_info_t *glyphs = hb_buffer_get_glyph_infos(buffer, &count);
   *supported = result == RN_OK;
   for (unsigned i = 0; i < count; i++) {

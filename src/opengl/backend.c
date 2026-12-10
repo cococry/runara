@@ -21,8 +21,8 @@
  * SOFTWARE.
  */
 
-#include "src/backend.h"
 #include "runara/runara.h"
+#include "src/backend.h"
 #include "src/log.h"
 #include <glad/glad.h>
 #include <limits.h>
@@ -54,57 +54,57 @@ struct rn_gl_buffer {
   GLuint gl_id;
   GLenum target;
   size_t size;
-  bool alive;
+  bool   alive;
   /* Small instance streams often repeat while only texture contents change.
    * we bound the comparison cost at 512 bytes. */
   unsigned char last_write[512];
-  size_t last_offset, last_size;
+  size_t        last_offset, last_size;
 };
 
 struct rn_gl_texture {
-  GLuint gl_id;
-  GLenum target;
+  GLuint   gl_id;
+  GLenum   target;
   uint32_t width, height, layers;
-  bool alive;
-  bool borrowed;
+  bool     alive;
+  bool     borrowed;
 };
 
 struct rn_gl_pipeline {
-  GLuint gl_id;
-  GLint screen_location;
-  float screen_width, screen_height;
-  bool screen_valid;
+  GLuint                           gl_id;
+  GLint                            screen_location;
+  float                            screen_width, screen_height;
+  bool                             screen_valid;
   struct rn_vertex_buffer_layout_t layouts[RN_GL_MAX_BINDINGS];
-  struct rn_vertex_attribute_t *attributes[RN_GL_MAX_BINDINGS];
-  size_t layout_count;
-  enum rn_blend_mode_t blend;
-  bool depth_test;
-  bool alive;
+  struct rn_vertex_attribute_t    *attributes[RN_GL_MAX_BINDINGS];
+  size_t                           layout_count;
+  enum rn_blend_mode_t             blend;
+  bool                             depth_test;
+  bool                             alive;
 };
 
 struct rn_gl_binding {
   rn_buffer_handle_t handle;
-  size_t instance_base;
+  size_t             instance_base;
 };
 
 struct rn_gl_context {
-  GLuint vertex_array;
-  bool state_preserved, vao_bound, viewport_valid;
-  bool cache_buffer_writes;
-  uint32_t viewport[4];
-  GLint max_texture_units;
-  struct rn_gl_buffer *buffers;
-  size_t buffer_count;
-  struct rn_gl_texture *textures;
-  size_t texture_count;
+  GLuint                 vertex_array;
+  bool                   state_preserved, vao_bound, viewport_valid;
+  bool                   cache_buffer_writes;
+  uint32_t               viewport[4];
+  GLint                  max_texture_units;
+  struct rn_gl_buffer   *buffers;
+  size_t                 buffer_count;
+  struct rn_gl_texture  *textures;
+  size_t                 texture_count;
   struct rn_gl_pipeline *pipelines;
-  size_t pipeline_count;
-  rn_pipeline_handle_t pipeline;
-  struct rn_gl_binding bindings[RN_GL_MAX_BINDINGS];
-  rn_buffer_handle_t index_buffer;
+  size_t                 pipeline_count;
+  rn_pipeline_handle_t   pipeline;
+  struct rn_gl_binding   bindings[RN_GL_MAX_BINDINGS];
+  rn_buffer_handle_t     index_buffer;
 
   const struct rn_allocator_t *alloc;
-  const struct rn_log_t *log;
+  const struct rn_log_t       *log;
 
   const char *frag_dedicated;
   const char *frag_atlas;
@@ -112,71 +112,71 @@ struct rn_gl_context {
 
 static const char *_gl_error_name(GLenum error);
 static rn_result_t _gl_check(const struct rn_log_t *log, const char *operation);
-static bool _handle_count_fits(size_t count);
-static bool _gl_size_fits(size_t size);
-static struct rn_gl_buffer *_buffer(struct rn_gl_context *ctx,
-                                    rn_buffer_handle_t handle);
-static struct rn_gl_texture *_texture(struct rn_gl_context *ctx,
-                                      rn_texture_handle_t handle);
+static bool        _handle_count_fits(size_t count);
+static bool        _gl_size_fits(size_t size);
+static struct rn_gl_buffer   *_buffer(struct rn_gl_context *ctx,
+                                      rn_buffer_handle_t    handle);
+static struct rn_gl_texture  *_texture(struct rn_gl_context *ctx,
+                                       rn_texture_handle_t   handle);
 static struct rn_gl_pipeline *_pipeline(struct rn_gl_context *ctx,
-                                        rn_pipeline_handle_t handle);
-static rn_result_t _ensure_buffers(struct rn_gl_context *ctx);
-static rn_result_t _ensure_textures(struct rn_gl_context *ctx);
-static rn_result_t _ensure_pipelines(struct rn_gl_context *ctx);
+                                        rn_pipeline_handle_t  handle);
+static rn_result_t            _ensure_buffers(struct rn_gl_context *ctx);
+static rn_result_t            _ensure_textures(struct rn_gl_context *ctx);
+static rn_result_t            _ensure_pipelines(struct rn_gl_context *ctx);
 static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                                 uint32_t width, uint32_t height);
 static rn_result_t _clear_color(void *backend_ctx, rn_color_t color);
 static rn_result_t _clear_color_buffer(void *backend_ctx);
 static rn_result_t _end_frame(void *backend_ctx);
-static rn_result_t _create_buffer(void *backend_ctx,
+static rn_result_t _create_buffer(void                          *backend_ctx,
                                   const struct rn_buffer_desc_t *desc,
-                                  rn_buffer_handle_t *out_handle);
+                                  rn_buffer_handle_t            *out_handle);
 static void _destroy_buffer(void *backend_ctx, rn_buffer_handle_t handle);
 static rn_result_t _write_buffer(void *backend_ctx, rn_buffer_handle_t handle,
                                  uint32_t binding, size_t offset,
                                  const void *data, size_t size);
 static GLuint _compile_shader(struct rn_gl_context *ctx, GLenum shader_type,
                               const char *source);
-static GLuint _create_shader_program(struct rn_gl_context *ctx,
+static GLuint _create_shader_program(struct rn_gl_context     *ctx,
                                      enum rn_shader_pipeline_t shader_pipeline);
 static rn_result_t _create_pipeline(void *backend_ctx,
                                     const struct rn_pipeline_desc_t *desc,
                                     rn_pipeline_handle_t *out_handle);
 static void _destroy_pipeline(void *backend_ctx, rn_pipeline_handle_t handle);
-static rn_result_t _set_pipeline(void *backend_ctx,
+static rn_result_t _set_pipeline(void                *backend_ctx,
                                  rn_pipeline_handle_t handle);
 static rn_result_t _apply_binding(struct rn_gl_context *ctx, uint32_t binding,
                                   size_t first_instance);
-static rn_result_t _set_vertex_buffer(void *backend_ctx,
+static rn_result_t _set_vertex_buffer(void              *backend_ctx,
                                       rn_buffer_handle_t handle,
-                                      uint32_t binding);
-static rn_result_t _set_index_buffer(void *backend_ctx,
+                                      uint32_t           binding);
+static rn_result_t _set_index_buffer(void              *backend_ctx,
                                      rn_buffer_handle_t handle);
-static rn_result_t _set_uniform_2f(void *backend_ctx,
+static rn_result_t _set_uniform_2f(void                *backend_ctx,
                                    rn_pipeline_handle_t handle,
                                    const char *name, float value_x,
                                    float value_y);
 static rn_result_t
-_draw_indexed_instanced(void *backend_ctx,
-                        const struct rn_draw_indexed_instanced_t *draw);
+                   _draw_indexed_instanced(void                                     *backend_ctx,
+                                           const struct rn_draw_indexed_instanced_t *draw);
 static rn_result_t _create_texture_internal(void *backend_ctx, GLenum target,
                                             uint32_t width, uint32_t height,
-                                            uint32_t layers,
-                                            const void *rgba_pixels,
-                                            size_t data_size,
+                                            uint32_t             layers,
+                                            const void          *rgba_pixels,
+                                            size_t               data_size,
                                             rn_texture_handle_t *out_handle);
-static rn_result_t _create_texture(void *backend_ctx,
+static rn_result_t _create_texture(void                           *backend_ctx,
                                    const struct rn_texture_desc_t *desc,
                                    const void *rgba_pixels, size_t size,
                                    rn_texture_handle_t *out_handle);
 static rn_result_t
-_create_texture_array(void *backend_ctx,
+_create_texture_array(void                                 *backend_ctx,
                       const struct rn_texture_array_desc_t *desc,
-                      rn_texture_handle_t *out_handle);
+                      rn_texture_handle_t                  *out_handle);
 static rn_result_t
-_write_texture_array_layer(void *backend_ctx,
-                           const struct rn_texture_array_write_t *write,
-                           const void *rgba_pixels, size_t size);
+            _write_texture_array_layer(void                                  *backend_ctx,
+                                       const struct rn_texture_array_write_t *write,
+                                       const void *rgba_pixels, size_t size);
 static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle);
 static rn_result_t _write_texture(void *backend_ctx,
                                   const struct rn_texture_array_write_t *write,
@@ -332,10 +332,10 @@ static const char *_gl_error_name(GLenum error) {
 }
 
 static rn_result_t _gl_check(const struct rn_log_t *log,
-                             const char *operation) {
+                             const char            *operation) {
   RN_PROFILE_SCOPE();
   rn_result_t result = RN_OK;
-  GLenum error = GL_NO_ERROR;
+  GLenum      error = GL_NO_ERROR;
 
   while ((error = glGetError()) != GL_NO_ERROR) {
     _RN_GL_LOG_ERROR(log, "OpenGL %s: %s (0x%04x)", operation,
@@ -352,21 +352,21 @@ static bool _handle_count_fits(size_t count) { return count < UINT32_MAX; }
 static bool _gl_size_fits(size_t size) { return size <= (size_t)PTRDIFF_MAX; }
 
 static struct rn_gl_buffer *_buffer(struct rn_gl_context *ctx,
-                                    rn_buffer_handle_t handle) {
+                                    rn_buffer_handle_t    handle) {
   return handle < ctx->buffer_count && ctx->buffers[handle].alive
              ? &ctx->buffers[handle]
              : NULL;
 }
 
 static struct rn_gl_texture *_texture(struct rn_gl_context *ctx,
-                                      rn_texture_handle_t handle) {
+                                      rn_texture_handle_t   handle) {
   return handle < ctx->texture_count && ctx->textures[handle].alive
              ? &ctx->textures[handle]
              : NULL;
 }
 
 static struct rn_gl_pipeline *_pipeline(struct rn_gl_context *ctx,
-                                        rn_pipeline_handle_t handle) {
+                                        rn_pipeline_handle_t  handle) {
   return handle < ctx->pipeline_count && ctx->pipelines[handle].alive
              ? &ctx->pipelines[handle]
              : NULL;
@@ -431,13 +431,15 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     return RN_ERROR_INVALID_ARGUMENT;
 
   bool changed = false;
-  if (!ctx->state_preserved || !ctx->viewport_valid ||
-      ctx->viewport[0] != x || ctx->viewport[1] != y ||
-      ctx->viewport[2] != width || ctx->viewport[3] != height) {
+  if (!ctx->state_preserved || !ctx->viewport_valid || ctx->viewport[0] != x ||
+      ctx->viewport[1] != y || ctx->viewport[2] != width ||
+      ctx->viewport[3] != height) {
     changed = true;
     glViewport((GLint)x, (GLint)y, (GLsizei)width, (GLsizei)height);
-    ctx->viewport[0] = x; ctx->viewport[1] = y;
-    ctx->viewport[2] = width; ctx->viewport[3] = height;
+    ctx->viewport[0] = x;
+    ctx->viewport[1] = y;
+    ctx->viewport[2] = width;
+    ctx->viewport[3] = height;
     ctx->viewport_valid = true;
   }
   if (!ctx->state_preserved || !ctx->vao_bound) {
@@ -477,9 +479,9 @@ static rn_result_t _end_frame(void *backend_ctx) {
              : RN_ERROR_INVALID_ARGUMENT;
 }
 
-static rn_result_t _create_buffer(void *backend_ctx,
+static rn_result_t _create_buffer(void                          *backend_ctx,
                                   const struct rn_buffer_desc_t *desc,
-                                  rn_buffer_handle_t *out_handle) {
+                                  rn_buffer_handle_t            *out_handle) {
   struct rn_gl_context *ctx = backend_ctx;
 
   if (!ctx || !desc || !out_handle || !_gl_size_fits(desc->size))
@@ -522,9 +524,8 @@ static rn_result_t _create_buffer(void *backend_ctx,
 
   *out_handle = (rn_buffer_handle_t)ctx->buffer_count;
 
-  ctx->buffers[ctx->buffer_count++] =
-      (struct rn_gl_buffer){.gl_id = gl_id, .target = target,
-                            .size = desc->size, .alive = true};
+  ctx->buffers[ctx->buffer_count++] = (struct rn_gl_buffer){
+      .gl_id = gl_id, .target = target, .size = desc->size, .alive = true};
 
   _RN_GL_LOG_TRACE(ctx->log, "created buffer %u (GL=%u, size=%zu bytes)",
                    (unsigned int)*out_handle, (unsigned int)gl_id, desc->size);
@@ -613,7 +614,7 @@ static GLuint _compile_shader(struct rn_gl_context *ctx, GLenum shader_type,
   glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
 
   if (!compiled) {
-    GLchar info_log[2048];
+    GLchar  info_log[2048];
     GLsizei log_length = 0;
 
     glGetShaderInfoLog(shader, (GLsizei)sizeof(info_log), &log_length,
@@ -629,7 +630,7 @@ static GLuint _compile_shader(struct rn_gl_context *ctx, GLenum shader_type,
 }
 
 static GLuint
-_create_shader_program(struct rn_gl_context *ctx,
+_create_shader_program(struct rn_gl_context     *ctx,
                        enum rn_shader_pipeline_t shader_pipeline) {
   GLuint vertex_shader = _compile_shader(ctx, GL_VERTEX_SHADER, _vertex_src);
 
@@ -638,9 +639,10 @@ _create_shader_program(struct rn_gl_context *ctx,
 
   GLuint fragment_shader = _compile_shader(
       ctx, GL_FRAGMENT_SHADER,
-      shader_pipeline == RN_PIPELINE_UI_QUAD_ATLAS ? ctx->frag_atlas :
-      shader_pipeline == RN_PIPELINE_UI_QUAD_DEDICATED_SINGLE ?
-          _frag_single_texture : ctx->frag_dedicated);
+      shader_pipeline == RN_PIPELINE_UI_QUAD_ATLAS ? ctx->frag_atlas
+      : shader_pipeline == RN_PIPELINE_UI_QUAD_DEDICATED_SINGLE
+          ? _frag_single_texture
+          : ctx->frag_dedicated);
 
   if (!fragment_shader) {
     glDeleteShader(vertex_shader);
@@ -669,7 +671,7 @@ _create_shader_program(struct rn_gl_context *ctx,
   glGetProgramiv(program, GL_LINK_STATUS, &linked);
 
   if (!linked) {
-    GLchar info_log[2048];
+    GLchar  info_log[2048];
     GLsizei log_length = 0;
 
     glGetProgramInfoLog(program, (GLsizei)sizeof(info_log), &log_length,
@@ -785,9 +787,8 @@ static rn_result_t _create_pipeline(void *backend_ctx,
         gpu_pipeline.screen_height = uniform->f_data[1];
         gpu_pipeline.screen_valid = true;
       }
-    }
-    else if (uniform->type == RN_UNIFORM_SAMPLER_2D ||
-             uniform->type == RN_UNIFORM_SAMPLER_2D_ARRAY)
+    } else if (uniform->type == RN_UNIFORM_SAMPLER_2D ||
+               uniform->type == RN_UNIFORM_SAMPLER_2D_ARRAY)
       glUniform1i(location, (GLint)uniform->binding);
 
     else {
@@ -843,7 +844,7 @@ static void _destroy_pipeline(void *backend_ctx, rn_pipeline_handle_t handle) {
   gpu_pipeline->alive = false;
 }
 
-static rn_result_t _set_pipeline(void *backend_ctx,
+static rn_result_t _set_pipeline(void                *backend_ctx,
                                  rn_pipeline_handle_t handle) {
   RN_PROFILE_SCOPE();
   struct rn_gl_context *ctx = backend_ctx;
@@ -946,9 +947,9 @@ static rn_result_t _apply_binding(struct rn_gl_context *ctx, uint32_t binding,
   return _gl_check(ctx->log, __func__);
 }
 
-static rn_result_t _set_vertex_buffer(void *backend_ctx,
+static rn_result_t _set_vertex_buffer(void              *backend_ctx,
                                       rn_buffer_handle_t handle,
-                                      uint32_t binding) {
+                                      uint32_t           binding) {
   RN_PROFILE_SCOPE();
   struct rn_gl_context *ctx = backend_ctx;
 
@@ -968,7 +969,7 @@ static rn_result_t _set_vertex_buffer(void *backend_ctx,
   return _apply_binding(ctx, binding, 0);
 }
 
-static rn_result_t _set_index_buffer(void *backend_ctx,
+static rn_result_t _set_index_buffer(void              *backend_ctx,
                                      rn_buffer_handle_t handle) {
   RN_PROFILE_SCOPE();
   struct rn_gl_context *ctx = backend_ctx;
@@ -990,7 +991,7 @@ static rn_result_t _set_index_buffer(void *backend_ctx,
   return _gl_check(ctx->log, __func__);
 }
 
-static rn_result_t _set_uniform_2f(void *backend_ctx,
+static rn_result_t _set_uniform_2f(void                *backend_ctx,
                                    rn_pipeline_handle_t handle,
                                    const char *name, float value_x,
                                    float value_y) {
@@ -1008,13 +1009,16 @@ static rn_result_t _set_uniform_2f(void *backend_ctx,
   if (ctx->state_preserved && ctx->pipeline == handle &&
       gpu_pipeline->screen_location >= 0 && gpu_pipeline->screen_valid &&
       strcmp(name, "u_screen_size") == 0 &&
-      gpu_pipeline->screen_width == value_x && gpu_pipeline->screen_height == value_y)
+      gpu_pipeline->screen_width == value_x &&
+      gpu_pipeline->screen_height == value_y)
     return RN_OK;
 
   if (ctx->pipeline != handle)
     glUseProgram(gpu_pipeline->gl_id);
-  if (gpu_pipeline->screen_location >= 0 && strcmp(name, "u_screen_size") == 0) {
-    if (!ctx->state_preserved || !gpu_pipeline->screen_valid || gpu_pipeline->screen_width != value_x ||
+  if (gpu_pipeline->screen_location >= 0 &&
+      strcmp(name, "u_screen_size") == 0) {
+    if (!ctx->state_preserved || !gpu_pipeline->screen_valid ||
+        gpu_pipeline->screen_width != value_x ||
         gpu_pipeline->screen_height != value_y) {
       glUniform2f(gpu_pipeline->screen_location, value_x, value_y);
       gpu_pipeline->screen_width = value_x;
@@ -1035,7 +1039,7 @@ static rn_result_t _set_uniform_2f(void *backend_ctx,
 }
 
 static rn_result_t
-_draw_indexed_instanced(void *backend_ctx,
+_draw_indexed_instanced(void                                     *backend_ctx,
                         const struct rn_draw_indexed_instanced_t *draw) {
   RN_PROFILE_SCOPE();
   struct rn_gl_context *ctx = backend_ctx;
@@ -1043,7 +1047,7 @@ _draw_indexed_instanced(void *backend_ctx,
   if (!ctx || !draw)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  struct rn_gl_buffer *index_buffer = _buffer(ctx, ctx->index_buffer);
+  struct rn_gl_buffer   *index_buffer = _buffer(ctx, ctx->index_buffer);
   struct rn_gl_pipeline *gpu_pipeline = _pipeline(ctx, ctx->pipeline);
 
   if (!index_buffer || !gpu_pipeline || draw->index_count > INT_MAX ||
@@ -1065,7 +1069,8 @@ _draw_indexed_instanced(void *backend_ctx,
     /* draw->instance_offset makes GL read from instance at
      * draw->instance_offset (simulates glDrawElementsInstancedBaseInstance)*/
     if (ctx->bindings[layout->binding].instance_base != draw->instance_offset) {
-      rn_result_t result = _apply_binding(ctx, layout->binding, draw->instance_offset);
+      rn_result_t result =
+          _apply_binding(ctx, layout->binding, draw->instance_offset);
       if (result)
         return result;
     }
@@ -1081,9 +1086,9 @@ _draw_indexed_instanced(void *backend_ctx,
 
 static rn_result_t _create_texture_internal(void *backend_ctx, GLenum target,
                                             uint32_t width, uint32_t height,
-                                            uint32_t layers,
-                                            const void *rgba_pixels,
-                                            size_t data_size,
+                                            uint32_t             layers,
+                                            const void          *rgba_pixels,
+                                            size_t               data_size,
                                             rn_texture_handle_t *out_handle) {
   struct rn_gl_context *ctx = backend_ctx;
 
@@ -1156,7 +1161,7 @@ static rn_result_t _create_texture_internal(void *backend_ctx, GLenum target,
   return RN_OK;
 }
 
-static rn_result_t _create_texture(void *backend_ctx,
+static rn_result_t _create_texture(void                           *backend_ctx,
                                    const struct rn_texture_desc_t *desc,
                                    const void *rgba_pixels, size_t size,
                                    rn_texture_handle_t *out_handle) {
@@ -1170,9 +1175,9 @@ static rn_result_t _create_texture(void *backend_ctx,
 }
 
 static rn_result_t
-_create_texture_array(void *backend_ctx,
+_create_texture_array(void                                 *backend_ctx,
                       const struct rn_texture_array_desc_t *desc,
-                      rn_texture_handle_t *out_handle) {
+                      rn_texture_handle_t                  *out_handle) {
 
   if (!desc || desc->format != RN_TEXTURE_RGBA8)
     return RN_ERROR_INVALID_ARGUMENT;
@@ -1183,7 +1188,7 @@ _create_texture_array(void *backend_ctx,
 }
 
 static rn_result_t
-_write_texture_array_layer(void *backend_ctx,
+_write_texture_array_layer(void                                  *backend_ctx,
                            const struct rn_texture_array_write_t *write,
                            const void *rgba_pixels, size_t size) {
   struct rn_gl_context *ctx = backend_ctx;
@@ -1300,12 +1305,12 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
   return _gl_check(ctx->log, __func__);
 }
 
-bool rn_gl_backend_implement(struct rn_backend_impl_t *impl,
+bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
                              const struct rn_allocator_t *alloc,
-                             const struct rn_log_t *log,
-                             const void *backend_info,
-                             const char *frag_dedicated,
-                             const char *frag_atlas) {
+                             const struct rn_log_t       *log,
+                             const void                  *backend_info,
+                             const char                  *frag_dedicated,
+                             const char                  *frag_atlas) {
 
   if (!impl || !alloc || !alloc->alloc || !alloc->realloc || !alloc->free)
     return false;
@@ -1367,8 +1372,9 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t *impl,
 
   ctx->frag_atlas = frag_atlas ? frag_atlas : _frag_atlas;
   bool single_texture = !frag_dedicated && getenv("RN_GL_SINGLE_TEXTURE");
-  ctx->frag_dedicated = frag_dedicated ? frag_dedicated :
-                        single_texture ? _frag_single_texture : _frag_dedicated;
+  ctx->frag_dedicated = frag_dedicated   ? frag_dedicated
+                        : single_texture ? _frag_single_texture
+                                         : _frag_dedicated;
 
   ctx->pipeline = RN_INVALID_HANDLE;
   ctx->index_buffer = RN_INVALID_HANDLE;
@@ -1387,8 +1393,8 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t *impl,
   glGetIntegerv(GL_VIEWPORT, viewport);
 
   *impl = _rn_gl_dispatch;
-  impl->single_texture_batches = !frag_dedicated &&
-                                  !getenv("RN_GL_FORCE_MULTI_TEXTURE");
+  impl->single_texture_batches =
+      !frag_dedicated && !getenv("RN_GL_FORCE_MULTI_TEXTURE");
   if (single_texture)
     impl->texture_slots = 1;
   impl->ctx = ctx;
@@ -1405,7 +1411,7 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t *impl,
   return true;
 }
 
-void rn_gl_backend_fini(struct rn_backend_impl_t *backend,
+void rn_gl_backend_fini(struct rn_backend_impl_t    *backend,
                         const struct rn_allocator_t *alloc) {
 
   if (!backend || !alloc || backend->create_buffer != _create_buffer)
@@ -1553,7 +1559,8 @@ rn_result_t rn_image_from_gl_texture(struct rn_state_t *state, uint32_t texture,
  * Calling this invalidates every cached binding, because we assume there
  * was external GL work.
  */
-rn_result_t rn_gl_set_state_preserved(struct rn_state_t *state, bool preserved) {
+rn_result_t rn_gl_set_state_preserved(struct rn_state_t *state,
+                                      bool               preserved) {
   if (!state || state->backend.create_texture != _create_texture)
     return RN_ERROR_INVALID_ARGUMENT;
 

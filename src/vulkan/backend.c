@@ -22,13 +22,13 @@
 
 #define _POSIX_C_SOURCE 200809L
 
-#include "src/profiling.h"
 #include "src/backend.h"
 #include "runara/runara.h"
 #include "runara/vulkan.h"
 #include "shaders.h"
 #include "src/internal.h"
 #include "src/log.h"
+#include "src/profiling.h"
 #include <vulkan/vulkan_core.h>
 
 #define VMA_VULKAN_VERSION 1000000
@@ -43,9 +43,9 @@
 #endif
 #include <vk_mem_alloc.h>
 
-#define RN_SUBSYS_NAME "VULKAN"
-#define RN_VK_MAX_BINDINGS 8u
-#define RN_VK_MAX_TEXTURES 16u
+#define RN_SUBSYS_NAME             "VULKAN"
+#define RN_VK_MAX_BINDINGS         8u
+#define RN_VK_MAX_TEXTURES         16u
 #define RN_VK_DESCRIPTOR_PAGE_SIZE 128u
 
 #define _VK_TRACE(log, ...)                                                    \
@@ -63,158 +63,159 @@
   } while (0)
 
 struct rn_vk_buffer {
-  VkBuffer buffer;
-  VmaAllocation allocation;
-  void *mapped;
-  VkDeviceSize size;
-  VkDeviceSize frame_stride;
+  VkBuffer                buffer;
+  VmaAllocation           allocation;
+  void                   *mapped;
+  VkDeviceSize            size;
+  VkDeviceSize            frame_stride;
   enum rn_buffer_target_t target;
-  bool alive;
+  bool                    alive;
 };
 
 struct rn_vk_conversion {
-  VkSamplerYcbcrConversion conversion;
-  VkSampler sampler;
+  VkSamplerYcbcrConversion           conversion;
+  VkSampler                          sampler;
   VkSamplerYcbcrConversionCreateInfo info;
-  uint32_t descriptors;
-  VkFormatFeatureFlags features;
-  struct rn_vk_conversion *next;
+  uint32_t                           descriptors;
+  VkFormatFeatureFlags               features;
+  struct rn_vk_conversion           *next;
 };
 
 struct rn_vk_texture {
-  VkImage image;
-  VkImageView view;
-  VkSampler sampler;
-  struct rn_vk_conversion *conversion;
-  uint32_t packed_yuv;
-  VmaAllocation allocation;
-  uint32_t width, height, layers;
-  bool array;
-  bool shm, shm_opaque, shm_initialized;
-  bool borrowed;
-  bool alive;
-  bool dmabuf, acquired;
-  VkDeviceMemory dmabuf_memory[RN_VK_DMABUF_MAX_PLANES];
-  int dmabuf_fd[RN_VK_DMABUF_MAX_PLANES];
-  uint32_t dmabuf_memory_count;
-  int acquire_fd;
-  uint64_t dmabuf_device, dmabuf_inode;
+  VkImage                    image;
+  VkImageView                view;
+  VkSampler                  sampler;
+  struct rn_vk_conversion   *conversion;
+  uint32_t                   packed_yuv;
+  VmaAllocation              allocation;
+  uint32_t                   width, height, layers;
+  bool                       array;
+  bool                       shm, shm_opaque, shm_initialized;
+  bool                       borrowed;
+  bool                       alive;
+  bool                       dmabuf, acquired;
+  VkDeviceMemory             dmabuf_memory[RN_VK_DMABUF_MAX_PLANES];
+  int                        dmabuf_fd[RN_VK_DMABUF_MAX_PLANES];
+  uint32_t                   dmabuf_memory_count;
+  int                        acquire_fd;
+  uint64_t                   dmabuf_device, dmabuf_inode;
   struct rn_vk_dmabuf_desc_t dmabuf_desc;
 };
 
 struct rn_vk_descriptor_page {
-  VkDescriptorPool pool;
-  uint32_t used;
+  VkDescriptorPool              pool;
+  uint32_t                      used;
   struct rn_vk_descriptor_page *next;
 };
 
 struct rn_vk_descriptor_entry {
-  VkDescriptorSet set;
-  rn_texture_handle_t textures[RN_VK_MAX_TEXTURES];
-  uint32_t count;
+  VkDescriptorSet                set;
+  rn_texture_handle_t            textures[RN_VK_MAX_TEXTURES];
+  uint32_t                       count;
   struct rn_vk_descriptor_entry *next;
 };
 
 struct rn_vk_descriptor_cache {
-  struct rn_vk_descriptor_page *pages;
+  struct rn_vk_descriptor_page  *pages;
   struct rn_vk_descriptor_entry *entries;
   struct rn_vk_descriptor_entry *unused;
 };
 
 struct rn_vk_pipeline {
-  VkPipeline pipeline;
-  VkPipeline stencil_pipeline;
-  VkPipelineLayout layout;
-  VkDescriptorSetLayout set_layout;
-  struct rn_vk_descriptor_cache descriptors[RN_VK_FRAMES_IN_FLIGHT];
-  enum rn_shader_pipeline_t shader;
-  uint32_t descriptor_count;
-  uint32_t strides[RN_VK_MAX_BINDINGS];
-  bool alive;
-  rn_pipeline_handle_t parent;
-  VkSampler immutable[RN_VK_MAX_TEXTURES];
-  uint32_t pool_descriptors;
-  struct rn_pipeline_desc_t source;
+  VkPipeline                       pipeline;
+  VkPipeline                       stencil_pipeline;
+  VkPipelineLayout                 layout;
+  VkDescriptorSetLayout            set_layout;
+  struct rn_vk_descriptor_cache    descriptors[RN_VK_FRAMES_IN_FLIGHT];
+  enum rn_shader_pipeline_t        shader;
+  uint32_t                         descriptor_count;
+  uint32_t                         strides[RN_VK_MAX_BINDINGS];
+  bool                             alive;
+  rn_pipeline_handle_t             parent;
+  VkSampler                        immutable[RN_VK_MAX_TEXTURES];
+  uint32_t                         pool_descriptors;
+  struct rn_pipeline_desc_t        source;
   struct rn_vertex_buffer_layout_t source_bindings[RN_VK_MAX_BINDINGS];
-  struct rn_vertex_attribute_t source_attributes[32];
+  struct rn_vertex_attribute_t     source_attributes[32];
 };
 
 struct rn_vk_stencil_target {
-  VkImage image;
+  VkImage       image;
   VmaAllocation allocation;
-  VkImageView view;
+  VkImageView   view;
   VkFramebuffer framebuffer;
 };
 
 struct rn_vk_external_target {
-  bool          foreign;
-  VkImage image;
-  VkImageView view;
-  VkFramebuffer framebuffer;
-  VkExtent2D extent;
-  VkFence render_fence;
+  bool                        foreign;
+  VkImage                     image;
+  VkImageView                 view;
+  VkFramebuffer               framebuffer;
+  VkExtent2D                  extent;
+  VkFence                     render_fence;
   struct rn_vk_stencil_target stencil;
-  uint64_t submission;
-  bool alive;
+  uint64_t                    submission;
+  bool                        alive;
 };
 
 struct rn_vk_swap_image {
-  VkImageView view;
-  VkFramebuffer framebuffer;
-  VkSemaphore render_done;
+  VkImageView                 view;
+  VkFramebuffer               framebuffer;
+  VkSemaphore                 render_done;
   struct rn_vk_stencil_target stencil;
-  uint64_t submission;
+  uint64_t                    submission;
 };
 
 struct rn_vk_managed_surface_t {
-  VkSurfaceKHR vk_surface;
-  VkSwapchainKHR swapchain;
-  VkQueue present_queue;
-  uint32_t present_family;
-  VkExtent2D swap_extent;
-  struct rn_vk_swap_image *swap_images;
-  uint32_t swap_image_count;
-  uint32_t image_index;
-  uint32_t requested_width, requested_height;
-  bool resize_pending;
-  struct rn_vk_surface_impl_t impl;
+  VkSurfaceKHR                    vk_surface;
+  VkSwapchainKHR                  swapchain;
+  VkQueue                         present_queue;
+  uint32_t                        present_family;
+  VkExtent2D                      swap_extent;
+  struct rn_vk_swap_image        *swap_images;
+  uint32_t                        swap_image_count;
+  uint32_t                        image_index;
+  uint32_t                        requested_width, requested_height;
+  bool                            resize_pending;
+  struct rn_vk_surface_impl_t     impl;
   struct rn_vk_managed_surface_t *next;
 };
 
 struct rn_vk_staging {
-  VkBuffer buffer;
-  VmaAllocation allocation;
-  void *mapped;
-  size_t capacity, used;
+  VkBuffer              buffer;
+  VmaAllocation         allocation;
+  void                 *mapped;
+  size_t                capacity, used;
   struct rn_vk_staging *next;
 };
 
 struct rn_vk_frame {
-  VkCommandPool pool;
-  VkCommandBuffer command;
-  VkSemaphore image_available;
-  VkFence fence;
-  uint64_t submission;
+  VkCommandPool         pool;
+  VkCommandBuffer       command;
+  VkSemaphore           image_available;
+  VkFence               fence;
+  uint64_t              submission;
   VkSemaphore           render_done;
   bool                  render_fence_pending;
-  VkSemaphore *acquire_semaphores, *wait_semaphores;
+  VkSemaphore          *acquire_semaphores, *wait_semaphores;
   VkPipelineStageFlags *wait_stages;
-  uint32_t acquire_capacity, wait_count;
-  VkCommandPool shm_pool;
-  VkCommandBuffer shm_command;
-  bool shm_pending;
+  uint32_t              acquire_capacity, wait_count;
+  VkCommandPool         upload_pool;
+  VkCommandBuffer       upload_command;
+  bool                  uploads_pending;
+  VkImage               atlas_upload_image;
+  uint32_t              atlas_upload_layers;
   struct rn_vk_staging *staging;
-
 };
 
 struct rn_vk_context {
-  enum rn_vk_target_mode_t mode;
-  struct rn_vk_init_options_t config;
+  enum rn_vk_target_mode_t      mode;
+  struct rn_vk_init_options_t   config;
   struct rn_vk_external_target *external_targets;
-  size_t external_target_count;
-  rn_vk_target_handle_t active_target;
-  VkExtent2D frame_extent;
-  bool frame_submitted;
+  size_t                        external_target_count;
+  rn_vk_target_handle_t         active_target;
+  VkExtent2D                    frame_extent;
+  bool                          frame_submitted;
 
   VkInstance instance;
 
@@ -224,91 +225,93 @@ struct rn_vk_context {
 
   uint32_t queue_family_count;
   VkFormat swap_format;
-  bool fatal;
-  bool tearing_down;
+  bool     fatal;
+  bool     tearing_down;
 
-  struct rn_vk_frame frames[RN_VK_FRAMES_IN_FLIGHT];
-  uint32_t frame_index;
-  uint64_t submitted, completed;
+  struct rn_vk_frame      frames[RN_VK_FRAMES_IN_FLIGHT];
+  uint32_t                frame_index;
+  uint64_t                submitted, completed;
   PFN_vkGetSemaphoreFdKHR get_semaphore_fd;
 
-  VkPhysicalDevice physical_device;
-  VkDevice device;
-  VkQueue queue;
-  uint32_t queue_family;
-  VkRenderPass render_pass;
-  VkRenderPass load_pass, stencil_pass;
-  VkFormat stencil_format;
-  struct rn_vk_frame_damage_t damage;
-  bool stencil_active;
-  VkCommandBuffer command_buffer;
-  VkCommandPool upload_pool;
-  VkCommandBuffer upload_command;
-  VkFence upload_fence;
-  VmaAllocator vma;
-  VkBuffer staging;
-  VmaAllocation staging_allocation;
-  void *staging_map;
-  size_t staging_capacity;
-  bool dmabuf_enabled;
-  bool ycbcr_enabled;
-  bool ycbcr_444_enabled;
-  uint32_t texture_slots;
-  struct rn_vk_conversion *conversions;
-  VkSampler immutable_rgb;
-  PFN_vkCreateSamplerYcbcrConversionKHR create_conversion;
-  PFN_vkDestroySamplerYcbcrConversionKHR destroy_conversion;
-  struct rn_vk_dmabuf_format_t *dmabuf_formats;
-  size_t dmabuf_format_count;
-  rn_texture_handle_t *acquired_images;
-  size_t acquired_count, acquired_capacity;
+  VkPhysicalDevice                            physical_device;
+  VkDevice                                    device;
+  VkQueue                                     queue;
+  uint32_t                                    queue_family;
+  VkRenderPass                                render_pass;
+  VkRenderPass                                load_pass, stencil_pass;
+  VkFormat                                    stencil_format;
+  struct rn_vk_frame_damage_t                 damage;
+  bool                                        stencil_active;
+  VkCommandBuffer                             command_buffer;
+  VkCommandPool                               upload_pool;
+  VkCommandBuffer                             upload_command;
+  VkFence                                     upload_fence;
+  VmaAllocator                                vma;
+  VkBuffer                                    staging;
+  VmaAllocation                               staging_allocation;
+  void                                       *staging_map;
+  size_t                                      staging_capacity;
+  bool                                        dmabuf_enabled;
+  bool                                        ycbcr_enabled;
+  bool                                        ycbcr_444_enabled;
+  uint32_t                                    texture_slots;
+  struct rn_vk_conversion                    *conversions;
+  VkSampler                                   immutable_rgb;
+  PFN_vkCreateSamplerYcbcrConversionKHR       create_conversion;
+  PFN_vkDestroySamplerYcbcrConversionKHR      destroy_conversion;
+  struct rn_vk_dmabuf_format_t               *dmabuf_formats;
+  size_t                                      dmabuf_format_count;
+  rn_texture_handle_t                        *acquired_images;
+  size_t                                      acquired_count, acquired_capacity;
   PFN_vkGetPhysicalDeviceFormatProperties2KHR format_properties;
   PFN_vkGetPhysicalDeviceImageFormatProperties2KHR image_properties;
-  PFN_vkGetMemoryFdPropertiesKHR fd_properties;
-  PFN_vkImportSemaphoreFdKHR import_semaphore_fd;
-  VkPhysicalDeviceProperties properties;
+  PFN_vkGetMemoryFdPropertiesKHR                   fd_properties;
+  PFN_vkImportSemaphoreFdKHR                       import_semaphore_fd;
+  VkPhysicalDeviceProperties                       properties;
 
-  struct rn_vk_buffer *buffers;
-  size_t buffer_count;
-  struct rn_vk_texture *textures;
-  size_t texture_count;
+  struct rn_vk_buffer   *buffers;
+  size_t                 buffer_count;
+  struct rn_vk_texture  *textures;
+  size_t                 texture_count;
   struct rn_vk_pipeline *pipelines;
-  size_t pipeline_count;
+  size_t                 pipeline_count;
 
   rn_pipeline_handle_t pipeline;
-  VkPipeline bound_pipeline;
-  rn_buffer_handle_t vertex_buffers[RN_VK_MAX_BINDINGS];
-  rn_buffer_handle_t index_buffer;
-  rn_texture_handle_t bound_textures[RN_VK_MAX_TEXTURES];
-  uint32_t extent_x, extent_y, extent_width, extent_height;
-  bool frame_active;
+  VkPipeline           bound_pipeline;
+  rn_buffer_handle_t   vertex_buffers[RN_VK_MAX_BINDINGS];
+  rn_buffer_handle_t   index_buffer;
+  rn_texture_handle_t  bound_textures[RN_VK_MAX_TEXTURES];
+  uint32_t             extent_x, extent_y, extent_width, extent_height;
+  bool                 frame_active;
 
   const struct rn_allocator_t *alloc;
-  const struct rn_log_t *log;
+  const struct rn_log_t       *log;
 
   const char *frag_dedicated;
   const char *frag_atlas;
   const char *vert_src;
 };
 
-static rn_result_t _prepare_shm_uploads(struct rn_vk_context *ctx);
-static rn_result_t _shm_staging_span(struct rn_vk_context *ctx, size_t size,
-                                     struct rn_vk_staging **out);
-static void _shm_barrier(struct rn_vk_context *ctx,
-                          struct rn_vk_texture *texture, bool upload);
-static rn_result_t _flush_shm_uploads(struct rn_vk_context *ctx);
+static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx);
+static rn_result_t _upload_staging_span(struct rn_vk_context *ctx, size_t size,
+                                        struct rn_vk_staging **out,
+                                        size_t *reserved);
+static void        _end_atlas_upload(struct rn_vk_frame *frame);
+static void        _shm_barrier(struct rn_vk_context *ctx,
+                                struct rn_vk_texture *texture, bool upload);
+static rn_result_t _flush_frame_uploads(struct rn_vk_context *ctx);
 
 static rn_result_t _dmabuf_init(struct rn_vk_context *ctx);
 static rn_result_t _dmabuf_release_pending(struct rn_vk_context *ctx);
 static rn_result_t _dmabuf_release_texture(struct rn_vk_context *ctx,
                                            struct rn_vk_texture *texture);
-static void _dmabuf_release_commands(struct rn_vk_context *ctx,
-                                     VkCommandBuffer command);
+static void        _dmabuf_release_commands(struct rn_vk_context *ctx,
+                                            VkCommandBuffer       command);
 static rn_result_t _dmabuf_acquire_commands(struct rn_vk_context *ctx,
-                                            struct rn_vk_frame *frame);
-static void _dmabuf_forget(struct rn_vk_context *ctx,
-                           rn_texture_handle_t handle);
-static void _dmabuf_close(struct rn_vk_texture *texture);
+                                            struct rn_vk_frame   *frame);
+static void        _dmabuf_forget(struct rn_vk_context *ctx,
+                                  rn_texture_handle_t   handle);
+static void        _dmabuf_close(struct rn_vk_texture *texture);
 static rn_result_t _write_texture(void *backend_ctx,
                                   const struct rn_texture_array_write_t *write,
                                   const void *pixels, size_t size);
@@ -320,81 +323,84 @@ static rn_result_t _create_device(struct rn_vk_context *ctx);
 static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
                                        VkFormat stencil, VkRenderPass *out);
 static rn_result_t _create_damage_passes(struct rn_vk_context *ctx);
-static void _destroy_render_passes(struct rn_vk_context *ctx);
-static void _destroy_stencil_target(struct rn_vk_context *ctx,
-                                    struct rn_vk_stencil_target *stencil);
+static void        _destroy_render_passes(struct rn_vk_context *ctx);
+static void        _destroy_stencil_target(struct rn_vk_context        *ctx,
+                                           struct rn_vk_stencil_target *stencil);
 static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
                                           VkImageView color, VkExtent2D extent,
                                           struct rn_vk_stencil_target *stencil);
 static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
-                                VkFramebuffer framebuffer,
-                                VkFramebuffer stencil, VkExtent2D extent,
-                                VkRect2D *scissor);
+                               VkFramebuffer framebuffer, VkFramebuffer stencil,
+                               VkExtent2D extent, VkRect2D *scissor);
 static struct rn_vk_external_target *
 _external_target(struct rn_vk_context *ctx, rn_vk_target_handle_t handle);
-static void _destroy_external_targets(struct rn_vk_context *ctx);
+static void        _destroy_external_targets(struct rn_vk_context *ctx);
 static rn_result_t _create_swapchain(struct rn_vk_context *ctx, uint32_t width,
                                      uint32_t height);
-static void _destroy_swapchain(struct rn_vk_context *ctx);
+static void        _destroy_swapchain(struct rn_vk_context *ctx);
 static rn_result_t _create_frame_commands(struct rn_vk_context *ctx);
-static void *_grow(struct rn_vk_context *ctx, void *array, size_t count,
-                   size_t item_size);
-static struct rn_vk_buffer *_buffer(struct rn_vk_context *ctx,
-                                    rn_buffer_handle_t handle);
-static struct rn_vk_texture *_texture(struct rn_vk_context *ctx,
-                                      rn_texture_handle_t handle);
+static void       *_grow(struct rn_vk_context *ctx, void *array, size_t count,
+                         size_t item_size);
+static struct rn_vk_buffer   *_buffer(struct rn_vk_context *ctx,
+                                      rn_buffer_handle_t    handle);
+static struct rn_vk_texture  *_texture(struct rn_vk_context *ctx,
+                                       rn_texture_handle_t   handle);
 static struct rn_vk_pipeline *_pipeline(struct rn_vk_context *ctx,
-                                        rn_pipeline_handle_t handle);
+                                        rn_pipeline_handle_t  handle);
 
 static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                                 uint32_t width, uint32_t height);
 static rn_result_t _clear_color(void *backend_ctx, rn_color_t color);
 static rn_result_t _clear_color_buffer(void *backend_ctx);
 static rn_result_t _end_frame(void *backend_ctx);
-static rn_result_t _create_buffer(void *backend_ctx,
+static rn_result_t _create_buffer(void                          *backend_ctx,
                                   const struct rn_buffer_desc_t *desc,
-                                  rn_buffer_handle_t *out);
+                                  rn_buffer_handle_t            *out);
 static void _destroy_buffer(void *backend_ctx, rn_buffer_handle_t handle);
 static rn_result_t _write_buffer(void *backend_ctx, rn_buffer_handle_t handle,
                                  uint32_t binding, size_t offset,
                                  const void *data, size_t size);
 static rn_result_t _create_pipeline(void *backend_ctx,
                                     const struct rn_pipeline_desc_t *desc,
-                                    rn_pipeline_handle_t *out);
+                                    rn_pipeline_handle_t            *out);
 static void _destroy_pipeline(void *backend_ctx, rn_pipeline_handle_t handle);
-static rn_result_t _set_pipeline(void *backend_ctx,
+static rn_result_t _set_pipeline(void                *backend_ctx,
                                  rn_pipeline_handle_t handle);
-static rn_result_t _set_vertex_buffer(void *backend_ctx,
+static rn_result_t _set_vertex_buffer(void              *backend_ctx,
                                       rn_buffer_handle_t handle,
-                                      uint32_t binding);
-static rn_result_t _set_index_buffer(void *backend_ctx,
+                                      uint32_t           binding);
+static rn_result_t _set_index_buffer(void              *backend_ctx,
                                      rn_buffer_handle_t handle);
-static rn_result_t _set_uniform_2f(void *backend_ctx,
+static rn_result_t _set_uniform_2f(void                *backend_ctx,
                                    rn_pipeline_handle_t handle,
                                    const char *name, float x, float y);
 static rn_result_t
-_draw_indexed_instanced(void *backend_ctx,
-                        const struct rn_draw_indexed_instanced_t *draw);
-static rn_result_t _create_texture(void *backend_ctx,
+                   _draw_indexed_instanced(void                                     *backend_ctx,
+                                           const struct rn_draw_indexed_instanced_t *draw);
+static rn_result_t _create_texture(void                           *backend_ctx,
                                    const struct rn_texture_desc_t *desc,
                                    const void *pixels, size_t size,
                                    rn_texture_handle_t *out);
 static rn_result_t
-_create_texture_array(void *backend_ctx,
+_create_texture_array(void                                 *backend_ctx,
                       const struct rn_texture_array_desc_t *desc,
-                      rn_texture_handle_t *out);
+                      rn_texture_handle_t                  *out);
 static rn_result_t
-_write_texture_array_layer(void *backend_ctx,
-                           const struct rn_texture_array_write_t *write,
-                           const void *pixels, size_t size);
+            _write_texture_array_layer(void                                  *backend_ctx,
+                                       const struct rn_texture_array_write_t *write,
+                                       const void *pixels, size_t size);
 static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle);
 static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
                                 rn_texture_handle_t handle);
 static rn_result_t _begin_upload(struct rn_vk_context *ctx);
 static rn_result_t _end_upload(struct rn_vk_context *ctx);
-static void _image_barrier(struct rn_vk_context *ctx, VkImage image,
-                           VkImageLayout old_layout, VkImageLayout new_layout,
-                           uint32_t layers);
+static void        _image_barrier(VkCommandBuffer command, VkImage image,
+                                  VkImageLayout old_layout,
+                                  VkImageLayout new_layout, uint32_t layers);
+static rn_result_t _record_atlas_upload(struct rn_vk_context       *ctx,
+                                        const struct rn_vk_texture *texture,
+                                        VkBufferImageCopy copy,
+                                        const void *pixels, size_t size);
 static rn_result_t _upload_image(struct rn_vk_context *ctx,
                                  struct rn_vk_texture *texture, uint32_t layer,
                                  uint32_t x, uint32_t y, uint32_t width,
@@ -406,9 +412,9 @@ static rn_result_t _create_texture_internal(struct rn_vk_context *ctx,
                                             bool shm, bool opaque,
                                             const void *pixels, size_t size,
                                             rn_texture_handle_t *out);
-static rn_result_t _descriptor_for_draw(struct rn_vk_context *ctx,
+static rn_result_t _descriptor_for_draw(struct rn_vk_context  *ctx,
                                         struct rn_vk_pipeline *pipeline,
-                                        VkDescriptorSet *out);
+                                        VkDescriptorSet       *out);
 
 rn_result_t _compile_shader(struct rn_vk_context *ctx, const char *glsl,
                             VkShaderStageFlagBits stage, uint32_t **spv,
@@ -437,23 +443,26 @@ static const struct rn_backend_impl_t _rn_vk_dispatch = {
     .set_texture = _set_texture,
 };
 
-static rn_result_t _prepare_shm_uploads(struct rn_vk_context *ctx) {
+static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
   struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
 
-  if (frame->shm_pending)
+  if (frame->uploads_pending)
     return RN_OK;
 
-  /* we only recycle staging memory after this frame slot has finished */
-  rn_result_t result = _result(
-      ctx, vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
-      "vkWaitForFences(shm slot)");
+  /* beginning the frame already waited for this slot */
+  if (!ctx->frame_active) {
+    rn_result_t result = _result(
+        ctx, vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
+        "vkWaitForFences(upload slot)");
 
-  if (result != RN_OK)
-    return result;
+    if (result != RN_OK)
+      return result;
+  }
 
-  result = _result(ctx, vkResetCommandPool(ctx->device, frame->shm_pool, 0),
-                   "vkResetCommandPool(shm)");
+  rn_result_t result =
+      _result(ctx, vkResetCommandPool(ctx->device, frame->upload_pool, 0),
+               "vkResetCommandPool(frame uploads)");
 
   if (result != RN_OK)
     return result;
@@ -462,8 +471,8 @@ static rn_result_t _prepare_shm_uploads(struct rn_vk_context *ctx) {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
-  result = _result(ctx, vkBeginCommandBuffer(frame->shm_command, &begin),
-                   "vkBeginCommandBuffer(shm)");
+  result = _result(ctx, vkBeginCommandBuffer(frame->upload_command, &begin),
+                   "vkBeginCommandBuffer(frame uploads)");
 
   if (result != RN_OK)
     return result;
@@ -473,21 +482,33 @@ static rn_result_t _prepare_shm_uploads(struct rn_vk_context *ctx) {
     staging->used = 0;
   }
 
-  frame->shm_pending = true;
+  frame->uploads_pending = true;
   return RN_OK;
 }
 
-static rn_result_t _shm_staging_span(struct rn_vk_context *ctx, size_t size,
-                                     struct rn_vk_staging **out) {
+static rn_result_t _upload_staging_span(struct rn_vk_context *ctx, size_t size,
+                                        struct rn_vk_staging **out,
+                                        size_t *reserved) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
+  size_t alignment = ctx->properties.limits.nonCoherentAtomSize;
+  if (alignment < ctx->properties.limits.optimalBufferCopyOffsetAlignment)
+    alignment = ctx->properties.limits.optimalBufferCopyOffsetAlignment;
+
+  if (alignment < 4)
+    alignment = 4;
+
+  if (size > SIZE_MAX - (alignment - 1))
+    return RN_ERROR_OVERFLOW;
+
+  *reserved = (size + alignment - 1) & ~(alignment - 1);
+  struct rn_vk_frame    *frame = &ctx->frames[ctx->frame_index];
   struct rn_vk_staging **link = &frame->staging;
-  size_t capacity = 256 * 1024;
+  size_t                 capacity = 256 * 1024;
 
   while (*link) {
     struct rn_vk_staging *staging = *link;
 
-    if (size <= staging->capacity - staging->used) {
+    if (*reserved <= staging->capacity - staging->used) {
       /* return existing staging span that already has the needed size */
       *out = staging;
       return RN_OK;
@@ -499,12 +520,12 @@ static rn_result_t _shm_staging_span(struct rn_vk_context *ctx, size_t size,
     link = &staging->next;
   }
 
-  if (capacity < size)
-    capacity = size;
+  if (capacity < *reserved)
+    capacity = *reserved;
 
   /* create new staging span with the needed size */
-  struct rn_vk_staging *staging = ctx->alloc->alloc(sizeof(*staging),
-                                                    ctx->alloc->ctx);
+  struct rn_vk_staging *staging =
+      ctx->alloc->alloc(sizeof(*staging), ctx->alloc->ctx);
 
   if (!staging)
     return RN_ERROR_OUT_OF_MEMORY;
@@ -521,10 +542,11 @@ static rn_result_t _shm_staging_span(struct rn_vk_context *ctx, size_t size,
       .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT,
   };
   VmaAllocationInfo info;
-  rn_result_t result = _result(
-      ctx, vmaCreateBuffer(ctx->vma, &buffer, &allocation, &staging->buffer,
-                           &staging->allocation, &info),
-      "vmaCreateBuffer(shm staging)");
+  rn_result_t       result =
+      _result(ctx,
+              vmaCreateBuffer(ctx->vma, &buffer, &allocation, &staging->buffer,
+                              &staging->allocation, &info),
+              "vmaCreateBuffer(frame staging)");
 
   if (result != RN_OK) {
     ctx->alloc->free(staging, ctx->alloc->ctx);
@@ -537,8 +559,19 @@ static rn_result_t _shm_staging_span(struct rn_vk_context *ctx, size_t size,
   return RN_OK;
 }
 
+static void _end_atlas_upload(struct rn_vk_frame *frame) {
+  if (!frame->atlas_upload_image)
+    return;
+
+  _image_barrier(frame->upload_command, frame->atlas_upload_image,
+                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 frame->atlas_upload_layers);
+  frame->atlas_upload_image = VK_NULL_HANDLE;
+}
+
 static void _shm_barrier(struct rn_vk_context *ctx,
-                          struct rn_vk_texture *texture, bool upload) {
+                         struct rn_vk_texture *texture, bool upload) {
 
   bool initialized = texture->shm_initialized;
 
@@ -546,44 +579,47 @@ static void _shm_barrier(struct rn_vk_context *ctx,
       .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
       .srcAccessMask = upload ? (initialized ? VK_ACCESS_SHADER_READ_BIT : 0)
                               : VK_ACCESS_TRANSFER_WRITE_BIT,
-      .dstAccessMask = upload ? VK_ACCESS_TRANSFER_WRITE_BIT
-                              : VK_ACCESS_SHADER_READ_BIT,
-      .oldLayout = upload ? (initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                         : VK_IMAGE_LAYOUT_UNDEFINED)
-                          : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      .dstAccessMask =
+          upload ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT,
+      .oldLayout = upload
+                       ? (initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                      : VK_IMAGE_LAYOUT_UNDEFINED)
+                       : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       .newLayout = upload ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
                           : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .image = texture->image,
       .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                           .levelCount = 1, .layerCount = 1},
+                           .levelCount = 1,
+                           .layerCount = 1},
   };
 
-  VkPipelineStageFlags src = upload
-      ? (initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                      : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
-      : VK_PIPELINE_STAGE_TRANSFER_BIT;
+  VkPipelineStageFlags src =
+      upload ? (initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                            : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
+             : VK_PIPELINE_STAGE_TRANSFER_BIT;
   VkPipelineStageFlags dst = upload ? VK_PIPELINE_STAGE_TRANSFER_BIT
                                     : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-  vkCmdPipelineBarrier(ctx->frames[ctx->frame_index].shm_command, src, dst, 0,
-                       0, NULL, 0, NULL, 1, &barrier);
+  vkCmdPipelineBarrier(ctx->frames[ctx->frame_index].upload_command, src, dst,
+                       0, 0, NULL, 0, NULL, 1, &barrier);
 }
 
-static rn_result_t _flush_shm_uploads(struct rn_vk_context *ctx) {
+static rn_result_t _flush_frame_uploads(struct rn_vk_context *ctx) {
   struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
 
-  if (!frame->shm_pending)
+  if (!frame->uploads_pending)
     return RN_OK;
 
-  rn_result_t result = _result(ctx, vkEndCommandBuffer(frame->shm_command),
-                                "vkEndCommandBuffer(shm drain)");
+  _end_atlas_upload(frame);
+  rn_result_t result = _result(ctx, vkEndCommandBuffer(frame->upload_command),
+                               "vkEndCommandBuffer(upload drain)");
 
   if (result != RN_OK)
     return result;
 
   result = _result(ctx, vkResetFences(ctx->device, 1, &frame->fence),
-                   "vkResetFences(shm drain)");
+                   "vkResetFences(upload drain)");
 
   if (result != RN_OK)
     return result;
@@ -591,21 +627,20 @@ static rn_result_t _flush_shm_uploads(struct rn_vk_context *ctx) {
   const VkSubmitInfo submit = {
       .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
       .commandBufferCount = 1,
-      .pCommandBuffers = &frame->shm_command,
+      .pCommandBuffers = &frame->upload_command,
   };
   result = _result(ctx, vkQueueSubmit(ctx->queue, 1, &submit, frame->fence),
-                   "vkQueueSubmit(shm drain)");
+                   "vkQueueSubmit(upload drain)");
 
   if (result != RN_OK) {
     ctx->fatal = true;
     return result;
   }
 
-  frame->shm_pending = false;
-  return _result(ctx,
-                  vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE,
-                                  UINT64_MAX),
-                  "vkWaitForFences(shm drain)");
+  frame->uploads_pending = false;
+  return _result(
+      ctx, vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
+      "vkWaitForFences(upload drain)");
 }
 
 static rn_result_t _result(struct rn_vk_context *ctx, VkResult status,
@@ -632,7 +667,7 @@ static void *_grow(struct rn_vk_context *ctx, void *array, size_t count,
 }
 
 static struct rn_vk_buffer *_buffer(struct rn_vk_context *ctx,
-                                    rn_buffer_handle_t handle) {
+                                    rn_buffer_handle_t    handle) {
   RN_PROFILE_SCOPE();
   return handle < ctx->buffer_count && ctx->buffers[handle].alive
              ? &ctx->buffers[handle]
@@ -640,7 +675,7 @@ static struct rn_vk_buffer *_buffer(struct rn_vk_context *ctx,
 }
 
 static struct rn_vk_texture *_texture(struct rn_vk_context *ctx,
-                                      rn_texture_handle_t handle) {
+                                      rn_texture_handle_t   handle) {
   RN_PROFILE_SCOPE();
   return handle < ctx->texture_count && ctx->textures[handle].alive
              ? &ctx->textures[handle]
@@ -666,7 +701,7 @@ static rn_texture_handle_t _texture_slot(struct rn_vk_context *ctx) {
 }
 
 static struct rn_vk_pipeline *_pipeline(struct rn_vk_context *ctx,
-                                        rn_pipeline_handle_t handle) {
+                                        rn_pipeline_handle_t  handle) {
   RN_PROFILE_SCOPE();
   return handle < ctx->pipeline_count && ctx->pipelines[handle].alive
              ? &ctx->pipelines[handle]
@@ -676,8 +711,8 @@ static struct rn_vk_pipeline *_pipeline(struct rn_vk_context *ctx,
 static rn_result_t _create_instance(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
   const struct rn_vk_init_options_t *options = &ctx->config;
-  uint32_t count = 0;
-  const char *const *required = NULL;
+  uint32_t                           count = 0;
+  const char *const                 *required = NULL;
 
   if (options->instance_extensions)
     required = options->instance_extensions(options->user, &count);
@@ -748,9 +783,9 @@ static rn_result_t _create_instance(struct rn_vk_context *ctx) {
 }
 
 static bool _has_device_extensions(struct rn_vk_context *ctx,
-                                   VkPhysicalDevice gpu,
-                                   const char *const *required,
-                                   uint32_t required_count) {
+                                   VkPhysicalDevice      gpu,
+                                   const char *const    *required,
+                                   uint32_t              required_count) {
   RN_PROFILE_SCOPE();
 
   if (!required_count)
@@ -1015,7 +1050,7 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
   }
 #endif
 
-  const float priority = 1.0f;
+  const float              priority = 1.0f;
   VkDeviceQueueCreateInfo *queues = ctx->alloc->alloc(
       ctx->queue_family_count * sizeof(*queues), ctx->alloc->ctx);
 
@@ -1036,7 +1071,7 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
       .sType =
           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_YCBCR_2_PLANE_444_FORMATS_FEATURES_EXT};
   const char *extension444 = VK_EXT_YCBCR_2PLANE_444_FORMATS_EXTENSION_NAME;
-  bool has444 =
+  bool        has444 =
       ctx->dmabuf_enabled &&
       _has_device_extensions(ctx, ctx->physical_device, &extension444, 1);
   bool added444 = false;
@@ -1147,8 +1182,9 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
       .pDepthStencilAttachment = masked ? &mask : NULL,
   };
 
-  const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  const VkPipelineStageFlags tests =
+      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
   const VkSubpassDependency dependencies[] = {
       {
           .srcSubpass = VK_SUBPASS_EXTERNAL,
@@ -1185,7 +1221,8 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
 
 static rn_result_t _create_damage_passes(struct rn_vk_context *ctx) {
   const VkFormat formats[] = {VK_FORMAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT,
-                              VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT};
+                              VK_FORMAT_D32_SFLOAT_S8_UINT,
+                              VK_FORMAT_D16_UNORM_S8_UINT};
 
   for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); i++) {
     VkFormatProperties properties;
@@ -1208,7 +1245,8 @@ static rn_result_t _create_damage_passes(struct rn_vk_context *ctx) {
   if (result != RN_OK)
     return result;
 
-  return _create_render_pass(ctx, true, ctx->stencil_format, &ctx->stencil_pass);
+  return _create_render_pass(ctx, true, ctx->stencil_format,
+                             &ctx->stencil_pass);
 }
 
 static void _destroy_render_passes(struct rn_vk_context *ctx) {
@@ -1217,7 +1255,7 @@ static void _destroy_render_passes(struct rn_vk_context *ctx) {
   vkDestroyRenderPass(ctx->device, ctx->render_pass, NULL);
 }
 
-static void _destroy_stencil_target(struct rn_vk_context *ctx,
+static void _destroy_stencil_target(struct rn_vk_context        *ctx,
                                     struct rn_vk_stencil_target *stencil) {
   vkDestroyFramebuffer(ctx->device, stencil->framebuffer, NULL);
   vkDestroyImageView(ctx->device, stencil->view, NULL);
@@ -1227,9 +1265,10 @@ static void _destroy_stencil_target(struct rn_vk_context *ctx,
   *stencil = (struct rn_vk_stencil_target){0};
 }
 
-static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
-                                          VkImageView color, VkExtent2D extent,
-                                          struct rn_vk_stencil_target *stencil) {
+static rn_result_t
+_create_stencil_target(struct rn_vk_context *ctx, VkImageView color,
+                       VkExtent2D                   extent,
+                       struct rn_vk_stencil_target *stencil) {
   if (!ctx->config.prepare_damage)
     return RN_OK;
 
@@ -1259,15 +1298,15 @@ static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
       .image = stencil->image,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = ctx->stencil_format,
-      .subresourceRange =
-          {ctx->stencil_format == VK_FORMAT_S8_UINT
-               ? VK_IMAGE_ASPECT_STENCIL_BIT
-               : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
-           0, 1, 0, 1},
+      .subresourceRange = {ctx->stencil_format == VK_FORMAT_S8_UINT
+                               ? VK_IMAGE_ASPECT_STENCIL_BIT
+                               : VK_IMAGE_ASPECT_DEPTH_BIT |
+                                     VK_IMAGE_ASPECT_STENCIL_BIT,
+                           0, 1, 0, 1},
   };
   status = vkCreateImageView(ctx->device, &view, NULL, &stencil->view);
   if (status == VK_SUCCESS) {
-    const VkImageView attachments[] = {color, stencil->view};
+    const VkImageView             attachments[] = {color, stencil->view};
     const VkFramebufferCreateInfo framebuffer = {
         .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
         .renderPass = ctx->stencil_pass,
@@ -1277,8 +1316,8 @@ static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
         .height = extent.height,
         .layers = 1,
     };
-    status =
-        vkCreateFramebuffer(ctx->device, &framebuffer, NULL, &stencil->framebuffer);
+    status = vkCreateFramebuffer(ctx->device, &framebuffer, NULL,
+                                 &stencil->framebuffer);
   }
 
   if (status != VK_SUCCESS)
@@ -1288,11 +1327,10 @@ static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
 }
 
 static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
-                                VkFramebuffer framebuffer,
-                                VkFramebuffer stencil, VkExtent2D extent,
-                                VkRect2D *scissor) {
+                               VkFramebuffer framebuffer, VkFramebuffer stencil,
+                               VkExtent2D extent, VkRect2D *scissor) {
   RN_PROFILE_SCOPE();
-  VkRect2D area = {{0, 0}, extent};
+  VkRect2D     area = {{0, 0}, extent};
   VkRenderPass pass = ctx->render_pass;
   ctx->stencil_active = ctx->damage.rects && ctx->damage.count > 1;
   if (ctx->damage.rects) {
@@ -1399,8 +1437,8 @@ static void _destroy_swapchain(struct rn_vk_context *ctx) {
 }
 
 static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
-                                     uint32_t requested_width,
-                                     uint32_t requested_height) {
+                                     uint32_t              requested_width,
+                                     uint32_t              requested_height) {
   RN_PROFILE_SCOPE();
   struct rn_vk_managed_surface_t *surface = ctx->current_surface;
 
@@ -1454,7 +1492,7 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
   }
 
   VkSurfaceCapabilitiesKHR capabilities;
-  VkResult status = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+  VkResult                 status = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
       ctx->physical_device, surface->vk_surface, &capabilities);
 
   if (status != VK_SUCCESS)
@@ -1669,8 +1707,8 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
     if (status != VK_SUCCESS)
       break;
 
-    stencil_result = _create_stencil_target(ctx, target->view, extent,
-                                            &target->stencil);
+    stencil_result =
+        _create_stencil_target(ctx, target->view, extent, &target->stencil);
     if (stencil_result != RN_OK)
       break;
 
@@ -1734,8 +1772,8 @@ static void _destroy_frame_commands(struct rn_vk_context *ctx) {
       ctx->alloc->free(staging, ctx->alloc->ctx);
     }
 
-    if (frame->shm_pool)
-      vkDestroyCommandPool(ctx->device, frame->shm_pool, NULL);
+    if (frame->upload_pool)
+      vkDestroyCommandPool(ctx->device, frame->upload_pool, NULL);
 
     if (frame->pool)
       vkDestroyCommandPool(ctx->device, frame->pool, NULL);
@@ -1770,7 +1808,7 @@ static rn_result_t _create_frame_commands(struct rn_vk_context *ctx) {
 
   for (uint32_t i = 0; i < RN_VK_FRAMES_IN_FLIGHT; ++i) {
     struct rn_vk_frame *frame = &ctx->frames[i];
-    rn_result_t result = _result(
+    rn_result_t         result = _result(
         ctx, vkCreateCommandPool(ctx->device, &pool_info, NULL, &frame->pool),
         "vkCreateCommandPool(frame)");
 
@@ -1792,19 +1830,22 @@ static rn_result_t _create_frame_commands(struct rn_vk_context *ctx) {
     if (result != RN_OK)
       return result;
 
-    /* create shm */
+    /* create the per-frame upload command buffer */
     result = _result(
-        ctx, vkCreateCommandPool(ctx->device, &pool_info, NULL, &frame->shm_pool),
-        "vkCreateCommandPool(shm)");
+        ctx,
+        vkCreateCommandPool(ctx->device, &pool_info, NULL, &frame->upload_pool),
+        "vkCreateCommandPool(frame uploads)");
 
     if (result != RN_OK)
       return result;
 
-    VkCommandBufferAllocateInfo shm_info = command_info;
-    shm_info.commandPool = frame->shm_pool;
-    result = _result(ctx, vkAllocateCommandBuffers(ctx->device, &shm_info,
-                                                  &frame->shm_command),
-                     "vkAllocateCommandBuffers(shm)");
+    VkCommandBufferAllocateInfo upload_info = command_info;
+    upload_info.commandPool = frame->upload_pool;
+    result = _result(
+        ctx,
+        vkAllocateCommandBuffers(ctx->device, &upload_info,
+                                 &frame->upload_command),
+        "vkAllocateCommandBuffers(frame uploads)");
 
     if (result != RN_OK)
       return result;
@@ -1841,7 +1882,7 @@ static rn_result_t _create_frame_commands(struct rn_vk_context *ctx) {
 }
 
 static rn_result_t _prepare_frame_waits(struct rn_vk_context *ctx,
-                                        struct rn_vk_frame *frame) {
+                                        struct rn_vk_frame   *frame) {
   RN_PROFILE_SCOPE();
   if (ctx->acquired_count > UINT32_MAX - 1)
     return RN_ERROR_OUT_OF_MEMORY;
@@ -1911,7 +1952,7 @@ static rn_result_t _export_frame_render_fence(struct rn_vk_context *ctx,
 static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                                 uint32_t width, uint32_t height) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_context *ctx = backend_ctx;
+  struct rn_vk_context           *ctx = backend_ctx;
   struct rn_vk_managed_surface_t *surface = ctx ? ctx->current_surface : NULL;
 
   if (!ctx || ctx->frame_active || ctx->fatal ||
@@ -1924,7 +1965,8 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: wait for frame fence");
     result = _result(
-        ctx, vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
+        ctx,
+        vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
         "vkWaitForFences(frame)");
   }
 
@@ -1959,7 +2001,7 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
 
   VkFramebuffer framebuffer = VK_NULL_HANDLE;
   VkFramebuffer stencil = VK_NULL_HANDLE;
-  uint64_t submission = 0;
+  uint64_t      submission = 0;
 
   VkExtent2D extent = {0};
 
@@ -2098,7 +2140,7 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
         .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         .oldLayout = target->submission ? VK_IMAGE_LAYOUT_GENERAL
-                                       : VK_IMAGE_LAYOUT_UNDEFINED,
+                                        : VK_IMAGE_LAYOUT_UNDEFINED,
         .newLayout = VK_IMAGE_LAYOUT_GENERAL,
         .srcQueueFamilyIndex = target->foreign ? VK_QUEUE_FAMILY_FOREIGN_EXT
                                                : VK_QUEUE_FAMILY_EXTERNAL_KHR,
@@ -2214,7 +2256,7 @@ static rn_result_t _clear_color_buffer(void *backend_ctx) {
 
 static rn_result_t _end_frame(void *backend_ctx) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_context *ctx = backend_ctx;
+  struct rn_vk_context           *ctx = backend_ctx;
   struct rn_vk_managed_surface_t *surface = ctx ? ctx->current_surface : NULL;
 
   if (!ctx || !ctx->frame_active)
@@ -2256,7 +2298,6 @@ static rn_result_t _end_frame(void *backend_ctx) {
     vkCmdPipelineBarrier(
         frame->command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &release);
-
   }
 
   /* end the command buffer, in all modes */
@@ -2269,13 +2310,6 @@ static rn_result_t _end_frame(void *backend_ctx) {
   if (result != RN_OK)
     return result;
 
-  /* reset the fences, in all modes */
-  result = _result(ctx, vkResetFences(ctx->device, 1, &frame->fence),
-                   "vkResetFences(frame)");
-
-  if (result != RN_OK)
-    return result;
-
   VkSemaphore render_done = VK_NULL_HANDLE;
 
   if (ctx->mode == RN_VK_TARGET_MANAGED)
@@ -2283,13 +2317,20 @@ static rn_result_t _end_frame(void *backend_ctx) {
   else
     render_done = frame->render_done;
 
-  if (frame->shm_pending) {
-    result = _result(ctx, vkEndCommandBuffer(frame->shm_command),
-                     "vkEndCommandBuffer(shm)");
+  if (frame->uploads_pending) {
+    _end_atlas_upload(frame);
+    result = _result(ctx, vkEndCommandBuffer(frame->upload_command),
+                     "vkEndCommandBuffer(frame uploads)");
 
     if (result != RN_OK)
       return result;
   }
+
+  result = _result(ctx, vkResetFences(ctx->device, 1, &frame->fence),
+                   "vkResetFences(frame)");
+
+  if (result != RN_OK)
+    return result;
 
   const VkSubmitInfo submit = {
       .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -2307,7 +2348,7 @@ static rn_result_t _end_frame(void *backend_ctx) {
       {
           .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
           .commandBufferCount = 1,
-          .pCommandBuffers = &frame->shm_command,
+          .pCommandBuffers = &frame->upload_command,
       },
       submit,
   };
@@ -2315,9 +2356,10 @@ static rn_result_t _end_frame(void *backend_ctx) {
 
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: submit frame");
-    status = vkQueueSubmit(ctx->queue, frame->shm_pending ? 2u : 1u,
-                           frame->shm_pending ? submissions : &submit,
-                           frame->fence);
+    status =
+        vkQueueSubmit(ctx->queue, frame->uploads_pending ? 2u : 1u,
+                      frame->uploads_pending ? submissions : &submit,
+                      frame->fence);
   }
 
   if (status != VK_SUCCESS) {
@@ -2325,7 +2367,7 @@ static rn_result_t _end_frame(void *backend_ctx) {
     return _result(ctx, status, "vkQueueSubmit(frame)");
   }
 
-  frame->shm_pending = false;
+  frame->uploads_pending = false;
 
   frame->submission = ++ctx->submitted;
   if (target) {
@@ -2366,9 +2408,9 @@ static rn_result_t _end_frame(void *backend_ctx) {
   return _result(ctx, status, "vkQueuePresentKHR");
 }
 
-static rn_result_t _create_buffer(void *backend_ctx,
+static rn_result_t _create_buffer(void                          *backend_ctx,
                                   const struct rn_buffer_desc_t *desc,
-                                  rn_buffer_handle_t *out) {
+                                  rn_buffer_handle_t            *out) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = backend_ctx;
 
@@ -2424,7 +2466,7 @@ static rn_result_t _create_buffer(void *backend_ctx,
                                 .target = desc->target};
 
   VmaAllocationInfo allocation_info;
-  VkResult status =
+  VkResult          status =
       vmaCreateBuffer(ctx->vma, &buffer_info, &alloc_info, &buffer.buffer,
                       &buffer.allocation, &allocation_info);
 
@@ -2501,7 +2543,7 @@ static rn_result_t _write_buffer(void *backend_ctx, rn_buffer_handle_t handle,
     {
       RN_PROFILE_SCOPE_NAMED("Vulkan: wait for device idle");
       result = _result(ctx, vkDeviceWaitIdle(ctx->device),
-                                   "vkDeviceWaitIdle(buffer write)");
+                       "vkDeviceWaitIdle(buffer write)");
     }
 
     if (result != RN_OK)
@@ -2523,7 +2565,8 @@ static rn_result_t _write_buffer(void *backend_ctx, rn_buffer_handle_t handle,
     VkResult status;
     {
       RN_PROFILE_SCOPE_NAMED("Vulkan: flush mapped memory");
-      status = vmaFlushAllocation(ctx->vma, buffer->allocation, write_offset, size);
+      status =
+          vmaFlushAllocation(ctx->vma, buffer->allocation, write_offset, size);
     }
 
     if (status != VK_SUCCESS)
@@ -2533,9 +2576,9 @@ static rn_result_t _write_buffer(void *backend_ctx, rn_buffer_handle_t handle,
   return RN_OK;
 }
 
-static rn_result_t _set_vertex_buffer(void *backend_ctx,
+static rn_result_t _set_vertex_buffer(void              *backend_ctx,
                                       rn_buffer_handle_t handle,
-                                      uint32_t binding) {
+                                      uint32_t           binding) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = backend_ctx;
 
@@ -2553,7 +2596,7 @@ static rn_result_t _set_vertex_buffer(void *backend_ctx,
   return RN_OK;
 }
 
-static rn_result_t _set_index_buffer(void *backend_ctx,
+static rn_result_t _set_index_buffer(void              *backend_ctx,
                                      rn_buffer_handle_t handle) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = backend_ctx;
@@ -2587,7 +2630,7 @@ static rn_result_t _shader_module(struct rn_vk_context *ctx,
 }
 
 static rn_result_t
-_create_pipeline_samplers(void *backend_ctx,
+_create_pipeline_samplers(void                            *backend_ctx,
                           const struct rn_pipeline_desc_t *desc,
                           const VkSampler *samplers, uint32_t pool_descriptors,
                           rn_pipeline_handle_t *out) {
@@ -2720,7 +2763,7 @@ _create_pipeline_samplers(void *backend_ctx,
   VkShaderModule fragment_module = VK_NULL_HANDLE;
 
   uint32_t *vertex_spv = (uint32_t *)rn_vk_vertex_spv;
-  size_t vertex_spv_size = rn_vk_vertex_spv_size;
+  size_t    vertex_spv_size = rn_vk_vertex_spv_size;
 
   result = _shader_module(ctx, vertex_spv, vertex_spv_size, &vertex_module);
 
@@ -2730,9 +2773,9 @@ _create_pipeline_samplers(void *backend_ctx,
   uint32_t *frag_spv = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
                            ? (uint32_t *)rn_vk_atlas_spv
                            : (uint32_t *)rn_vk_dedicated_spv;
-  size_t frag_spv_size = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
-                             ? rn_vk_atlas_spv_size
-                             : rn_vk_dedicated_spv_size;
+  size_t    frag_spv_size = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
+                                ? rn_vk_atlas_spv_size
+                                : rn_vk_dedicated_spv_size;
 
   if (desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED) {
     if (ctx->texture_slots == 4) {
@@ -2885,9 +2928,9 @@ _create_pipeline_samplers(void *backend_ctx,
     };
     create_info.renderPass = ctx->stencil_pass;
     create_info.pDepthStencilState = &mask;
-    status = vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
-                                       &create_info, NULL,
-                                       &pipeline.stencil_pipeline);
+    status =
+        vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1, &create_info,
+                                  NULL, &pipeline.stencil_pipeline);
   }
 
   vkDestroyShaderModule(ctx->device, fragment_module, NULL);
@@ -2939,23 +2982,23 @@ fail:
   return result;
 }
 
-static rn_result_t _create_pipeline(void *ctx,
+static rn_result_t _create_pipeline(void                            *ctx,
                                     const struct rn_pipeline_desc_t *desc,
-                                    rn_pipeline_handle_t *out) {
+                                    rn_pipeline_handle_t            *out) {
   RN_PROFILE_SCOPE();
   return _create_pipeline_samplers(ctx, desc, NULL, 0, out);
 }
 
 /* YCbCr samplers must be immutable. we cache layouts/pipelines by the sampler
  * tuple, so RGB and YUV images can stay in the same zero-copy batch. */
-static rn_result_t _sampling_pipeline(struct rn_vk_context *ctx,
+static rn_result_t _sampling_pipeline(struct rn_vk_context   *ctx,
                                       struct rn_vk_pipeline **out) {
   RN_PROFILE_SCOPE();
   struct rn_vk_pipeline *base = *out;
-  VkSampler samplers[RN_VK_MAX_TEXTURES] = {0};
-  bool converted = false;
-  uint32_t descriptors = 0, maximum = 1;
-  struct rn_vk_texture *fallback = _texture(ctx, ctx->bound_textures[0]);
+  VkSampler              samplers[RN_VK_MAX_TEXTURES] = {0};
+  bool                   converted = false;
+  uint32_t               descriptors = 0, maximum = 1;
+  struct rn_vk_texture  *fallback = _texture(ctx, ctx->bound_textures[0]);
   if (!fallback)
     return RN_ERROR_BAD_STATE;
   for (uint32_t i = 0; i < base->descriptor_count; ++i) {
@@ -2986,9 +3029,9 @@ static rn_result_t _sampling_pipeline(struct rn_vk_context *ctx,
     }
   }
 
-  struct rn_pipeline_desc_t desc = base->source;
+  struct rn_pipeline_desc_t        desc = base->source;
   struct rn_vertex_buffer_layout_t bindings[RN_VK_MAX_BINDINGS];
-  struct rn_vertex_attribute_t attributes[32];
+  struct rn_vertex_attribute_t     attributes[32];
   memcpy(bindings, base->source_bindings, sizeof(bindings));
   memcpy(attributes, base->source_attributes, sizeof(attributes));
   size_t offset = 0;
@@ -2998,7 +3041,7 @@ static rn_result_t _sampling_pipeline(struct rn_vk_context *ctx,
   }
   desc.vertex_bindings = bindings;
   rn_pipeline_handle_t handle;
-  rn_result_t result =
+  rn_result_t          result =
       _create_pipeline_samplers(ctx, &desc, samplers, descriptors, &handle);
   if (result != RN_OK)
     return result;
@@ -3061,7 +3104,7 @@ static void _destroy_pipeline(void *backend_ctx, rn_pipeline_handle_t handle) {
   _VK_TRACE(ctx->log, "destroyed pipeline %u", (unsigned)handle);
 }
 
-static rn_result_t _set_pipeline(void *backend_ctx,
+static rn_result_t _set_pipeline(void                *backend_ctx,
                                  rn_pipeline_handle_t handle) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = backend_ctx;
@@ -3082,7 +3125,7 @@ static rn_result_t _set_pipeline(void *backend_ctx,
   return RN_OK;
 }
 
-static rn_result_t _set_uniform_2f(void *backend_ctx,
+static rn_result_t _set_uniform_2f(void                *backend_ctx,
                                    rn_pipeline_handle_t handle,
                                    const char *name, float x, float y) {
   RN_PROFILE_SCOPE();
@@ -3111,7 +3154,7 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
 
   if (!ctx || !ctx->frame_active || slot >= RN_VK_MAX_TEXTURES)
     return RN_ERROR_BAD_STATE;
-  struct rn_vk_texture *texture = _texture(ctx, handle);
+  struct rn_vk_texture  *texture = _texture(ctx, handle);
   struct rn_vk_pipeline *pipeline = _pipeline(ctx, ctx->pipeline);
 
   if (!texture || !pipeline ||
@@ -3126,13 +3169,13 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
   return RN_OK;
 }
 
-static rn_result_t _descriptor_for_draw(struct rn_vk_context *ctx,
+static rn_result_t _descriptor_for_draw(struct rn_vk_context  *ctx,
                                         struct rn_vk_pipeline *pipeline,
-                                        VkDescriptorSet *out) {
+                                        VkDescriptorSet       *out) {
   RN_PROFILE_SCOPE();
   struct rn_vk_descriptor_cache *cache =
       &pipeline->descriptors[ctx->frame_index];
-  const uint32_t count = pipeline->descriptor_count;
+  const uint32_t      count = pipeline->descriptor_count;
   rn_texture_handle_t textures[RN_VK_MAX_TEXTURES];
   rn_texture_handle_t fallback = ctx->bound_textures[0];
 
@@ -3327,7 +3370,7 @@ rn_result_t _compile_shader(struct rn_vk_context *ctx, const char *glsl,
     goto cleanup;
   }
 
-  size_t size = shaderc_result_get_length(result);
+  size_t    size = shaderc_result_get_length(result);
   uint32_t *data = malloc(size);
 
   if (!data) {
@@ -3353,7 +3396,7 @@ cleanup:
 }
 
 static rn_result_t
-_draw_indexed_instanced(void *backend_ctx,
+_draw_indexed_instanced(void                                     *backend_ctx,
                         const struct rn_draw_indexed_instanced_t *draw) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = backend_ctx;
@@ -3361,14 +3404,14 @@ _draw_indexed_instanced(void *backend_ctx,
   if (!ctx || !ctx->frame_active || !draw)
     return RN_ERROR_BAD_STATE;
   struct rn_vk_pipeline *pipeline = _pipeline(ctx, ctx->pipeline);
-  struct rn_vk_buffer *index = _buffer(ctx, ctx->index_buffer);
+  struct rn_vk_buffer   *index = _buffer(ctx, ctx->index_buffer);
 
   if (!pipeline || !index || draw->index_offset > index->size / 4u ||
       draw->index_count > index->size / 4u - draw->index_offset)
     return RN_ERROR_BAD_STATE;
 
   VkDescriptorSet set = VK_NULL_HANDLE;
-  rn_result_t result = _sampling_pipeline(ctx, &pipeline);
+  rn_result_t     result = _sampling_pipeline(ctx, &pipeline);
   if (result != RN_OK)
     return result;
 
@@ -3386,7 +3429,7 @@ _draw_indexed_instanced(void *backend_ctx,
     return result;
 
   if (pipeline->shader == RN_PIPELINE_UI_QUAD_DEDICATED) {
-    uint32_t metadata[RN_VK_MAX_TEXTURES] = {0};
+    uint32_t              metadata[RN_VK_MAX_TEXTURES] = {0};
     struct rn_vk_texture *fallback = _texture(ctx, ctx->bound_textures[0]);
     for (uint32_t i = 0; i < pipeline->descriptor_count; ++i) {
       struct rn_vk_texture *t = _texture(ctx, ctx->bound_textures[i]);
@@ -3408,14 +3451,14 @@ _draw_indexed_instanced(void *backend_ctx,
   return RN_OK;
 }
 
-/* Uploads are synchronous, use the private command pool and
- * graphics queue, and happen outside of the active rendering pass. */
+/* standalone uploads run synchronously on the graphics queue */
 static rn_result_t _begin_upload(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
   VkResult status;
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: wait for fence");
-    status = vkWaitForFences(ctx->device, 1, &ctx->upload_fence, VK_TRUE, UINT64_MAX);
+    status = vkWaitForFences(ctx->device, 1, &ctx->upload_fence, VK_TRUE,
+                             UINT64_MAX);
   }
 
   if (status != VK_SUCCESS)
@@ -3465,7 +3508,7 @@ static rn_result_t _end_upload(struct rn_vk_context *ctx) {
       "vkWaitForFences(upload complete)");
 }
 
-static void _image_barrier(struct rn_vk_context *ctx, VkImage image,
+static void _image_barrier(VkCommandBuffer command, VkImage image,
                            VkImageLayout old_layout, VkImageLayout new_layout,
                            uint32_t layers) {
   RN_PROFILE_SCOPE();
@@ -3503,8 +3546,47 @@ static void _image_barrier(struct rn_vk_context *ctx, VkImage image,
       new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
           ? VK_PIPELINE_STAGE_TRANSFER_BIT
           : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-  vkCmdPipelineBarrier(ctx->upload_command, src_stage, dst_stage, 0, 0, NULL, 0,
-                       NULL, 1, &barrier);
+  vkCmdPipelineBarrier(command, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1,
+                       &barrier);
+}
+
+static rn_result_t _record_atlas_upload(struct rn_vk_context       *ctx,
+                                        const struct rn_vk_texture *texture,
+                                        VkBufferImageCopy copy,
+                                        const void *pixels, size_t size) {
+  rn_result_t result = _prepare_frame_uploads(ctx);
+  if (result != RN_OK)
+    return result;
+
+  struct rn_vk_staging *staging;
+  size_t reserved;
+  result = _upload_staging_span(ctx, size, &staging, &reserved);
+  if (result != RN_OK)
+    return result;
+
+  copy.bufferOffset = staging->used;
+  memcpy((uint8_t *)staging->mapped + staging->used, pixels, size);
+  result = _result(
+      ctx, vmaFlushAllocation(ctx->vma, staging->allocation, staging->used, size),
+      "vmaFlushAllocation(atlas staging)");
+  if (result != RN_OK)
+    return result;
+
+  struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
+  /* new atlas slots don't overlap, so the batch only needs two transitions */
+  if (frame->atlas_upload_image != texture->image) {
+    _end_atlas_upload(frame);
+    _image_barrier(frame->upload_command, texture->image,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, texture->layers);
+    frame->atlas_upload_image = texture->image;
+    frame->atlas_upload_layers = texture->layers;
+  }
+
+  vkCmdCopyBufferToImage(frame->upload_command, staging->buffer, texture->image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+  staging->used += reserved;
+  return RN_OK;
 }
 
 static rn_result_t _upload_image(struct rn_vk_context *ctx,
@@ -3514,9 +3596,10 @@ static rn_result_t _upload_image(struct rn_vk_context *ctx,
                                  size_t size) {
   RN_PROFILE_SCOPE();
 
-  if (!ctx || !texture || !pixels || ctx->frame_active || !width || !height ||
-      x > texture->width || y > texture->height || width > texture->width - x ||
-      height > texture->height - y || layer >= texture->layers)
+  if (!ctx || !texture || !pixels || (ctx->frame_active && !texture->array) ||
+      !width || !height || x > texture->width || y > texture->height ||
+      width > texture->width - x || height > texture->height - y ||
+      layer >= texture->layers)
     return RN_ERROR_INVALID_ARGUMENT;
 
   if ((uint64_t)width * height > SIZE_MAX / 4u ||
@@ -3524,6 +3607,17 @@ static rn_result_t _upload_image(struct rn_vk_context *ctx,
     return RN_ERROR_INVALID_ARGUMENT;
 
   const size_t transfer_size = (size_t)width * height * 4u;
+  const VkBufferImageCopy copy = {
+      .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                           .baseArrayLayer = layer,
+                           .layerCount = 1},
+      .imageOffset = {(int32_t)x, (int32_t)y, 0},
+      .imageExtent = {width, height, 1},
+  };
+
+  /* glyph uploads use the staging memory protected by the frame fence */
+  if (ctx->frame_active)
+    return _record_atlas_upload(ctx, texture, copy, pixels, transfer_size);
 
   /* uploads finish before returning, so the mapped staging buffer can be
    * reused for the next image and only needs to grow for larger uploads */
@@ -3546,7 +3640,7 @@ static rn_result_t _upload_image(struct rn_vk_context *ctx,
         .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT,
     };
     VmaAllocationInfo allocation;
-    VkResult status =
+    VkResult          status =
         vmaCreateBuffer(ctx->vma, &buffer_info, &allocation_info, &ctx->staging,
                         &ctx->staging_allocation, &allocation);
 
@@ -3564,7 +3658,8 @@ static rn_result_t _upload_image(struct rn_vk_context *ctx,
   VkResult status;
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: flush mapped memory");
-    status = vmaFlushAllocation(ctx->vma, ctx->staging_allocation, 0, transfer_size);
+    status =
+        vmaFlushAllocation(ctx->vma, ctx->staging_allocation, 0, transfer_size);
   }
 
   if (status != VK_SUCCESS)
@@ -3573,28 +3668,14 @@ static rn_result_t _upload_image(struct rn_vk_context *ctx,
   rn_result_t result = _begin_upload(ctx);
 
   if (result == RN_OK) {
-    _image_barrier(ctx, texture->image,
+    _image_barrier(ctx->upload_command, texture->image,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, texture->layers);
 
-    const VkBufferImageCopy copy = {
-        .bufferOffset = 0,
-        .bufferRowLength = 0,
-        .bufferImageHeight = 0,
-        .imageSubresource =
-            {
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .mipLevel = 0,
-                .baseArrayLayer = layer,
-                .layerCount = 1,
-            },
-        .imageOffset = {(int32_t)x, (int32_t)y, 0},
-        .imageExtent = {width, height, 1},
-    };
-
     vkCmdCopyBufferToImage(ctx->upload_command, ctx->staging, texture->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    _image_barrier(ctx, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    _image_barrier(ctx->upload_command, texture->image,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, texture->layers);
     result = _end_upload(ctx);
   }
@@ -3648,8 +3729,8 @@ static rn_result_t _create_texture_internal(struct rn_vk_context *ctx,
   const VmaAllocationCreateInfo allocation_info = {
       .usage = VMA_MEMORY_USAGE_GPU_ONLY};
 
-  VkResult status = vmaCreateImage(ctx->vma, &image_info, &allocation_info,
-                                   &texture.image, &texture.allocation, NULL);
+  VkResult    status = vmaCreateImage(ctx->vma, &image_info, &allocation_info,
+                                      &texture.image, &texture.allocation, NULL);
   rn_result_t result = _result(ctx, status, "vmaCreateImage");
 
   if (result != RN_OK)
@@ -3675,8 +3756,7 @@ static rn_result_t _create_texture_internal(struct rn_vk_context *ctx,
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   if (shm) {
     native_view.components = (VkComponentMapping){
-        VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,
-        VK_COMPONENT_SWIZZLE_A,
+        VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A,
         opaque ? VK_COMPONENT_SWIZZLE_ONE : VK_COMPONENT_SWIZZLE_B};
   }
 #endif
@@ -3713,7 +3793,7 @@ static rn_result_t _create_texture_internal(struct rn_vk_context *ctx,
     if (result != RN_OK)
       goto fail;
 
-    _image_barrier(ctx, texture.image, VK_IMAGE_LAYOUT_UNDEFINED,
+    _image_barrier(ctx->upload_command, texture.image, VK_IMAGE_LAYOUT_UNDEFINED,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, layers);
     result = _end_upload(ctx);
 
@@ -3749,7 +3829,7 @@ fail:
   return result;
 }
 
-static rn_result_t _create_texture(void *backend_ctx,
+static rn_result_t _create_texture(void                           *backend_ctx,
                                    const struct rn_texture_desc_t *desc,
                                    const void *pixels, size_t size,
                                    rn_texture_handle_t *out) {
@@ -3762,19 +3842,20 @@ static rn_result_t _create_texture(void *backend_ctx,
 }
 
 static rn_result_t
-_create_texture_array(void *backend_ctx,
+_create_texture_array(void                                 *backend_ctx,
                       const struct rn_texture_array_desc_t *desc,
-                      rn_texture_handle_t *out) {
+                      rn_texture_handle_t                  *out) {
   RN_PROFILE_SCOPE();
 
   if (!desc || desc->format != RN_TEXTURE_RGBA8)
     return RN_ERROR_INVALID_ARGUMENT;
   return _create_texture_internal(backend_ctx, desc->width, desc->height,
-                                  desc->layers, true, false, false, NULL, 0, out);
+                                  desc->layers, true, false, false, NULL, 0,
+                                  out);
 }
 
 static rn_result_t
-_write_texture_array_layer(void *backend_ctx,
+_write_texture_array_layer(void                                  *backend_ctx,
                            const struct rn_texture_array_write_t *write,
                            const void *pixels, size_t size) {
   RN_PROFILE_SCOPE();
@@ -3831,7 +3912,7 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
   _dmabuf_forget(ctx, handle);
 
   if (!ctx->tearing_down) {
-    if (_flush_shm_uploads(ctx) != RN_OK)
+    if (_flush_frame_uploads(ctx) != RN_OK)
       return;
 
     vkDeviceWaitIdle(ctx->device);
@@ -3853,12 +3934,12 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
   _VK_TRACE(ctx->log, "destroyed texture %u", (unsigned)handle);
 }
 
-bool rn_vk_backend_implement(struct rn_backend_impl_t *impl,
+bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
                              const struct rn_allocator_t *alloc,
-                             const struct rn_log_t *log,
-                             const void *backend_info,
-                             const char *frag_dedicated,
-                             const char *frag_atlas) {
+                             const struct rn_log_t       *log,
+                             const void                  *backend_info,
+                             const char                  *frag_dedicated,
+                             const char                  *frag_atlas) {
   RN_PROFILE_SCOPE();
   const struct rn_vk_init_options_t *options = backend_info;
 
@@ -4014,7 +4095,7 @@ failed:
   return false;
 }
 
-void rn_vk_backend_fini(struct rn_backend_impl_t *backend,
+void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
                         const struct rn_allocator_t *alloc) {
   RN_PROFILE_SCOPE();
 
@@ -4105,19 +4186,19 @@ static struct rn_vk_context *_state_context(struct rn_state_t *state) {
   return state->backend.ctx;
 }
 
-rn_result_t rn_vk_image_upload_shm(struct rn_state_t *state,
+rn_result_t rn_vk_image_upload_shm(struct rn_state_t             *state,
                                    const struct rn_vk_shm_desc_t *desc,
-                                   const struct rn_box_u32_t *regions,
-                                   size_t region_count,
-                                   struct rn_image_t *image) {
+                                   const struct rn_box_u32_t     *regions,
+                                   size_t                         region_count,
+                                   struct rn_image_t             *image) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
   if (!ctx || ctx->frame_active || ctx->fatal || !desc || !image ||
       !desc->data || !desc->width || !desc->height ||
       (uint64_t)desc->width * 4 > desc->stride ||
-      (uint64_t)(desc->height - 1) * desc->stride +
-          (uint64_t)desc->width * 4 > desc->size)
+      (uint64_t)(desc->height - 1) * desc->stride + (uint64_t)desc->width * 4 >
+          desc->size)
     return RN_ERROR_INVALID_ARGUMENT;
 
   const struct rn_box_u32_t full = {0, 0, desc->width, desc->height};
@@ -4130,9 +4211,9 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t *state,
 
   bool create = !image->width && !image->height;
 
-  if (create && (region_count != 1 || regions[0].x || regions[0].y ||
-                 regions[0].width != desc->width ||
-                 regions[0].height != desc->height))
+  if (create &&
+      (region_count != 1 || regions[0].x || regions[0].y ||
+       regions[0].width != desc->width || regions[0].height != desc->height))
     return RN_ERROR_INVALID_ARGUMENT;
 
   for (size_t i = 0; i < region_count; i++) {
@@ -4149,9 +4230,8 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t *state,
 
   if (create) {
     rn_texture_handle_t handle;
-    result = _create_texture_internal(ctx, desc->width, desc->height, 1,
-                                      false, true, desc->opaque, NULL, 0,
-                                      &handle);
+    result = _create_texture_internal(ctx, desc->width, desc->height, 1, false,
+                                      true, desc->opaque, NULL, 0, &handle);
 
     if (result != RN_OK)
       return result;
@@ -4167,47 +4247,34 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t *state,
   struct rn_vk_texture *texture = _texture(ctx, image->texture);
 
   if (image->storage != RN_IMAGE_DEDICATED || !texture || !texture->shm ||
-      texture->width != desc->width ||
-      texture->height != desc->height || texture->shm_opaque != desc->opaque)
+      texture->width != desc->width || texture->height != desc->height ||
+      texture->shm_opaque != desc->opaque)
     return RN_ERROR_INVALID_ARGUMENT;
 
   if (!region_count)
     return RN_OK;
 
-  result = _prepare_shm_uploads(ctx);
+  result = _prepare_frame_uploads(ctx);
 
   if (result != RN_OK)
     return result;
 
   struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
-  bool copied = false;
+  bool                copied = false;
 
   for (size_t i = 0; i < region_count; i++) {
     const struct rn_box_u32_t *box = &regions[i];
-    size_t row = (size_t)box->width * 4;
-    size_t size = row * box->height;
-    size_t alignment = ctx->properties.limits.nonCoherentAtomSize;
-
-    if (alignment < ctx->properties.limits.optimalBufferCopyOffsetAlignment)
-      alignment = ctx->properties.limits.optimalBufferCopyOffsetAlignment;
-
-    if (alignment < 4)
-      alignment = 4;
-
-    if (size > SIZE_MAX - (alignment - 1)) {
-      result = RN_ERROR_OVERFLOW;
-      break;
-    }
-
-    size_t reserved = (size + alignment - 1) & ~(alignment - 1);
+    size_t                     row = (size_t)box->width * 4;
+    size_t                     size = row * box->height;
+    size_t                reserved;
     struct rn_vk_staging *staging;
-    result = _shm_staging_span(ctx, reserved, &staging);
+    result = _upload_staging_span(ctx, size, &staging, &reserved);
 
     if (result != RN_OK)
       break;
 
-    size_t offset = staging->used;
-    uint8_t *dst = (uint8_t *)staging->mapped + offset;
+    size_t         offset = staging->used;
+    uint8_t       *dst = (uint8_t *)staging->mapped + offset;
     const uint8_t *src = (const uint8_t *)desc->data +
                          (size_t)box->y * desc->stride + (size_t)box->x * 4;
 
@@ -4221,9 +4288,9 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t *state,
       }
     }
 
-    result = _result(ctx, vmaFlushAllocation(ctx->vma, staging->allocation,
-                                             offset, size),
-                     "vmaFlushAllocation(shm staging)");
+    result = _result(
+        ctx, vmaFlushAllocation(ctx->vma, staging->allocation, offset, size),
+        "vmaFlushAllocation(shm staging)");
 
     if (result != RN_OK)
       break;
@@ -4240,8 +4307,9 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t *state,
         .imageOffset = {(int32_t)box->x, (int32_t)box->y, 0},
         .imageExtent = {box->width, box->height, 1},
     };
-    vkCmdCopyBufferToImage(frame->shm_command, staging->buffer, texture->image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    vkCmdCopyBufferToImage(frame->upload_command, staging->buffer,
+                           texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           1, &copy);
     staging->used += reserved;
   }
 
@@ -4254,9 +4322,9 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t *state,
 }
 
 rn_result_t
-rn_vk_surface_create(struct rn_state_t *state,
+rn_vk_surface_create(struct rn_state_t                 *state,
                      const struct rn_vk_surface_impl_t *impl,
-                     struct rn_vk_managed_surface_t **out_managed_surface) {
+                     struct rn_vk_managed_surface_t   **out_managed_surface) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
@@ -4332,13 +4400,13 @@ rn_vk_surface_create(struct rn_state_t *state,
   return RN_OK;
 }
 
-void rn_vk_surface_set_current(struct rn_state_t *state,
+void rn_vk_surface_set_current(struct rn_state_t              *state,
                                struct rn_vk_managed_surface_t *surface) {
   RN_PROFILE_SCOPE();
   ((struct rn_vk_context *)state->backend.ctx)->current_surface = surface;
 }
 
-rn_result_t rn_vk_surface_destroy(struct rn_state_t *state,
+rn_result_t rn_vk_surface_destroy(struct rn_state_t              *state,
                                   struct rn_vk_managed_surface_t *surface) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
@@ -4357,7 +4425,8 @@ rn_result_t rn_vk_surface_destroy(struct rn_state_t *state,
   rn_result_t result;
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: wait for device idle");
-    result = _result(ctx, vkDeviceWaitIdle(ctx->device), "vkDeviceWaitIdle(surface)");
+    result = _result(ctx, vkDeviceWaitIdle(ctx->device),
+                     "vkDeviceWaitIdle(surface)");
   }
 
   if (result != RN_OK)
@@ -4374,7 +4443,7 @@ rn_result_t rn_vk_surface_destroy(struct rn_state_t *state,
 }
 
 rn_result_t
-rn_vk_get_native_handles(struct rn_state_t *state,
+rn_vk_get_native_handles(struct rn_state_t             *state,
                          struct rn_vk_native_handles_t *out_handles) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
@@ -4394,9 +4463,9 @@ rn_vk_get_native_handles(struct rn_state_t *state,
 }
 
 rn_result_t
-rn_vk_target_register(struct rn_state_t *state,
+rn_vk_target_register(struct rn_state_t                         *state,
                       const struct rn_vk_external_target_desc_t *desc,
-                      rn_vk_target_handle_t *out_target) {
+                      rn_vk_target_handle_t                     *out_target) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
@@ -4459,8 +4528,8 @@ rn_vk_target_register(struct rn_state_t *state,
     return _result(ctx, status, "vkCreateFramebuffer(external target)");
   }
 
-  rn_result_t result = _create_stencil_target(ctx, target.view, target.extent,
-                                              &target.stencil);
+  rn_result_t result =
+      _create_stencil_target(ctx, target.view, target.extent, &target.stencil);
   if (result != RN_OK) {
     vkDestroyFramebuffer(ctx->device, target.framebuffer, NULL);
     vkDestroyImageView(ctx->device, target.view, NULL);
@@ -4477,7 +4546,7 @@ rn_vk_target_register(struct rn_state_t *state,
   return RN_OK;
 }
 
-rn_result_t rn_vk_target_set(struct rn_state_t *state,
+rn_result_t rn_vk_target_set(struct rn_state_t    *state,
                              rn_vk_target_handle_t handle) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
@@ -4498,7 +4567,7 @@ rn_result_t rn_vk_wait_for_render(struct rn_state_t *state) {
   if (!ctx || ctx->frame_active || ctx->fatal)
     return RN_ERROR_BAD_STATE;
 
-  rn_result_t flushed = _flush_shm_uploads(ctx);
+  rn_result_t flushed = _flush_frame_uploads(ctx);
 
   if (flushed != RN_OK)
     return flushed;
@@ -4513,9 +4582,9 @@ rn_result_t rn_vk_wait_for_render(struct rn_state_t *state) {
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: wait for fence");
     result = _result(ctx,
-                vkWaitForFences(ctx->device, 1, &ctx->frames[last].fence, VK_TRUE,
-                                UINT64_MAX),
-                "vkWaitForFences(render complete)");
+                     vkWaitForFences(ctx->device, 1, &ctx->frames[last].fence,
+                                     VK_TRUE, UINT64_MAX),
+                     "vkWaitForFences(render complete)");
   }
 
   if (result != RN_OK)
@@ -4554,8 +4623,8 @@ rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
 }
 
 rn_result_t rn_vk_submission_status(struct rn_state_t *state,
-                                    uint64_t *o_last_submitted,
-                                    uint64_t *o_last_completed) {
+                                    uint64_t          *o_last_submitted,
+                                    uint64_t          *o_last_completed) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
@@ -4582,7 +4651,7 @@ rn_result_t rn_vk_submission_status(struct rn_state_t *state,
   return RN_OK;
 }
 
-rn_result_t rn_vk_target_unregister(struct rn_state_t *state,
+rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
                                     rn_vk_target_handle_t handle) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
@@ -4599,7 +4668,7 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t *state,
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: wait for device idle");
     result = _result(ctx, vkDeviceWaitIdle(ctx->device),
-                                 "vkDeviceWaitIdle(unregister target)");
+                     "vkDeviceWaitIdle(unregister target)");
   }
 
   if (result != RN_OK)
@@ -4620,8 +4689,8 @@ static rn_result_t _wrap_vk_image(struct rn_vk_context *ctx, VkImage image,
                                   VkFormat format, uint32_t width,
                                   uint32_t height, bool opaque,
                                   const VkComponentMapping *components,
-                                  struct rn_vk_conversion *conversion,
-                                  struct rn_image_t *out_image) {
+                                  struct rn_vk_conversion  *conversion,
+                                  struct rn_image_t        *out_image) {
   RN_PROFILE_SCOPE();
 
   if (!ctx || !out_image || !image || !width || !height || ctx->frame_active)
@@ -4711,7 +4780,7 @@ static rn_result_t _wrap_vk_image(struct rn_vk_context *ctx, VkImage image,
 
 rn_result_t rn_image_from_vk_image(struct rn_state_t *state, VkImage image,
                                    VkFormat format, uint32_t width,
-                                   uint32_t height,
+                                   uint32_t           height,
                                    struct rn_image_t *out_image) {
   RN_PROFILE_SCOPE();
   return _wrap_vk_image(_state_context(state), image, format, width, height,
@@ -4735,10 +4804,10 @@ rn_result_t rn_image_from_vk_image(struct rn_state_t *state, VkImage image,
  * enumerated by the driver, never decoded here. X formats force alpha to one.
  */
 struct rn_vk_drm_format {
-  uint32_t drm;
-  VkFormat vk;
-  bool opaque, yuv, swap_rb, two_plane_444, packed;
-  uint8_t subsampled;
+  uint32_t           drm;
+  VkFormat           vk;
+  bool               opaque, yuv, swap_rb, two_plane_444, packed;
+  uint8_t            subsampled;
   VkComponentMapping components;
 };
 
@@ -4752,7 +4821,7 @@ struct rn_vk_drm_format {
    .yuv = true,                                                                \
    .swap_rb = swap,                                                            \
    .subsampled = sub}
-#define YUV(a, b, c, d, fmt, swap) YUV_LAYOUT(a, b, c, d, fmt, swap, 0)
+#define YUV(a, b, c, d, fmt, swap)    YUV_LAYOUT(a, b, c, d, fmt, swap, 0)
 #define YUV420(a, b, c, d, fmt, swap) YUV_LAYOUT(a, b, c, d, fmt, swap, 3)
 #define YUV422(a, b, c, d, fmt, swap) YUV_LAYOUT(a, b, c, d, fmt, swap, 1)
 #define SWIZZLE(a, b, c, d, fmt, r, g, bl, al)                                 \
@@ -4884,7 +4953,7 @@ static const struct rn_vk_drm_format _dmabuf_formats[] = {
 
 static bool _dmabuf_importable(struct rn_vk_context *ctx, VkFormat format,
                                uint64_t modifier, VkImageCreateFlags flags,
-                               uint32_t *descriptors,
+                               uint32_t                         *descriptors,
                                const struct rn_vk_dmabuf_desc_t *desc) {
   RN_PROFILE_SCOPE();
   VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod = {
@@ -4936,10 +5005,10 @@ static bool _dmabuf_importable(struct rn_vk_context *ctx, VkFormat format,
           VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
 }
 
-static rn_result_t _dmabuf_conversion(struct rn_vk_context *ctx,
-                                      const struct rn_vk_drm_format *format,
+static rn_result_t _dmabuf_conversion(struct rn_vk_context             *ctx,
+                                      const struct rn_vk_drm_format    *format,
                                       const struct rn_vk_dmabuf_desc_t *desc,
-                                      struct rn_vk_conversion **out) {
+                                      struct rn_vk_conversion         **out) {
   RN_PROFILE_SCOPE();
   *out = NULL;
   if (!format->yuv || format->packed)
@@ -5228,7 +5297,7 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
   }
 
   const VkPhysicalDeviceLimits *limits = &ctx->properties.limits;
-  uint32_t limit = limits->maxPerStageDescriptorSamplers;
+  uint32_t                      limit = limits->maxPerStageDescriptorSamplers;
   if (limits->maxPerStageDescriptorSampledImages < limit)
     limit = limits->maxPerStageDescriptorSampledImages;
   if (limits->maxDescriptorSetSamplers < limit)
@@ -5274,7 +5343,7 @@ static void _dmabuf_barrier(struct rn_vk_context *ctx,
 }
 
 static void _dmabuf_release_commands(struct rn_vk_context *ctx,
-                                     VkCommandBuffer command) {
+                                     VkCommandBuffer       command) {
   RN_PROFILE_SCOPE();
   for (size_t i = 0; i < ctx->acquired_count; ++i) {
     struct rn_vk_texture *texture = _texture(ctx, ctx->acquired_images[i]);
@@ -5310,7 +5379,7 @@ static rn_result_t _dmabuf_release_texture(struct rn_vk_context *ctx,
 }
 
 static void _dmabuf_forget(struct rn_vk_context *ctx,
-                           rn_texture_handle_t handle) {
+                           rn_texture_handle_t   handle) {
   RN_PROFILE_SCOPE();
   for (size_t i = 0; i < ctx->acquired_count; ++i) {
     if (ctx->acquired_images[i] == handle) {
@@ -5327,7 +5396,7 @@ static void _dmabuf_close(struct rn_vk_texture *texture) {
 }
 
 static rn_result_t _dmabuf_acquire_commands(struct rn_vk_context *ctx,
-                                            struct rn_vk_frame *frame) {
+                                            struct rn_vk_frame   *frame) {
   RN_PROFILE_SCOPE();
   for (size_t i = 0; i < ctx->acquired_count; ++i) {
     struct rn_vk_texture *texture = _texture(ctx, ctx->acquired_images[i]);
@@ -5410,7 +5479,7 @@ static rn_result_t _dmabuf_acquire(struct rn_vk_context *ctx,
       } else {
         struct sync_merge_data merge = {.name = "runara-planes",
                                         .fd2 = sync.fd};
-        int status = ioctl(fd, SYNC_IOC_MERGE, &merge);
+        int                    status = ioctl(fd, SYNC_IOC_MERGE, &merge);
         close(sync.fd);
         close(fd);
         if (status < 0)
@@ -5441,10 +5510,10 @@ static rn_result_t _dmabuf_acquire(struct rn_vk_context *ctx,
 }
 
 /* creates a new rn_image_t from a dmabuf description */
-static rn_result_t _dmabuf_create(struct rn_vk_context *ctx,
+static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
                                   const struct rn_vk_dmabuf_desc_t *desc,
-                                  const struct stat *stat,
-                                  struct rn_image_t *image) {
+                                  const struct stat                *stat,
+                                  struct rn_image_t                *image) {
   RN_PROFILE_SCOPE();
 
   /* get dmabuf format (drm -> vk) from desciption format */
@@ -5465,7 +5534,7 @@ static rn_result_t _dmabuf_create(struct rn_vk_context *ctx,
        (unsigned)desc->ycbcr_range > RN_VK_YCBCR_FULL))
     return RN_ERROR_INVALID_ARGUMENT;
   struct rn_vk_conversion *conversion;
-  rn_result_t conversion_result =
+  rn_result_t              conversion_result =
       _dmabuf_conversion(ctx, &_dmabuf_formats[f], desc, &conversion);
   if (conversion_result != RN_OK)
     return conversion_result;
@@ -5514,11 +5583,11 @@ static rn_result_t _dmabuf_create(struct rn_vk_context *ctx,
       .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
   };
-  VkImage native = VK_NULL_HANDLE;
+  VkImage        native = VK_NULL_HANDLE;
   VkDeviceMemory memory[RN_VK_DMABUF_MAX_PLANES] = {0};
-  int sync_fds[RN_VK_DMABUF_MAX_PLANES] = {-1, -1, -1, -1};
-  uint32_t memory_count = disjoint ? desc->plane_count : 1;
-  rn_result_t result =
+  int            sync_fds[RN_VK_DMABUF_MAX_PLANES] = {-1, -1, -1, -1};
+  uint32_t       memory_count = disjoint ? desc->plane_count : 1;
+  rn_result_t    result =
       _result(ctx, vkCreateImage(ctx->device, &info, NULL, &native),
               "vkCreateImage(dmabuf)");
 
@@ -5535,7 +5604,7 @@ static rn_result_t _dmabuf_create(struct rn_vk_context *ctx,
     result = RN_ERROR_BACKEND;
     goto fail;
   }
-  VkBindImageMemoryInfo binds[RN_VK_DMABUF_MAX_PLANES] = {0};
+  VkBindImageMemoryInfo      binds[RN_VK_DMABUF_MAX_PLANES] = {0};
   VkBindImagePlaneMemoryInfo bind_planes[RN_VK_DMABUF_MAX_PLANES] = {0};
   for (uint32_t i = 0; i < memory_count; ++i) {
     VkImageAspectFlagBits aspect = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << i;
@@ -5560,8 +5629,8 @@ static rn_result_t _dmabuf_create(struct rn_vk_context *ctx,
     if (result != RN_OK)
       goto fail;
     struct stat plane_stat;
-    uint32_t type = 0;
-    uint32_t bits = properties.memoryTypeBits &
+    uint32_t    type = 0;
+    uint32_t    bits = properties.memoryTypeBits &
                     requirements.memoryRequirements.memoryTypeBits;
     while (type < 32 && !(bits & (1u << type)))
       ++type;
@@ -5659,7 +5728,7 @@ fail:
   return result;
 }
 
-rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t *state,
+rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t       *state,
                                        const struct rn_image_t *image,
                                        int acquire_fence_fd) {
   RN_PROFILE_SCOPE();
@@ -5674,9 +5743,9 @@ rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t *state,
   return _dmabuf_acquire(ctx, image->texture, acquire_fence_fd);
 }
 
-rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t *state,
+rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_vk_dmabuf_desc_t *desc,
-                                    struct rn_image_t *image) {
+                                    struct rn_image_t                *image) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
@@ -5722,7 +5791,7 @@ rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t *state,
       return RN_ERROR_INVALID_ARGUMENT;
   }
 
-  bool created = !image->width && !image->height;
+  bool        created = !image->width && !image->height;
   rn_result_t result;
 
   if (created) {
@@ -5748,7 +5817,7 @@ rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t *state,
 
     for (uint32_t i = 0; i < desc->plane_count; ++i) {
       struct stat original, incoming;
-      uint32_t memory_index = texture->dmabuf_memory_count == 1 ? 0 : i;
+      uint32_t    memory_index = texture->dmabuf_memory_count == 1 ? 0 : i;
       if (fstat(texture->dmabuf_fd[memory_index], &original) < 0 ||
           fstat(desc->planes[i].fd, &incoming) < 0 ||
           original.st_dev != incoming.st_dev ||
@@ -5774,7 +5843,7 @@ rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t *state,
 }
 
 #else
-rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t *state,
+rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t       *state,
                                        const struct rn_image_t *image,
                                        int acquire_fence_fd) {
   RN_PROFILE_SCOPE();
@@ -5803,29 +5872,31 @@ static rn_result_t _dmabuf_release_pending(struct rn_vk_context *ctx) {
   return RN_OK;
 }
 static rn_result_t _dmabuf_acquire_commands(struct rn_vk_context *ctx,
-                                            struct rn_vk_frame *frame) {
+                                            struct rn_vk_frame   *frame) {
   RN_PROFILE_SCOPE();
   (void)ctx;
   (void)frame;
   return RN_OK;
 }
 static void _dmabuf_release_commands(struct rn_vk_context *ctx,
-                                     VkCommandBuffer command) {
+                                     VkCommandBuffer       command) {
   RN_PROFILE_SCOPE();
   (void)ctx;
   (void)command;
 }
 static void _dmabuf_forget(struct rn_vk_context *ctx,
-                           rn_texture_handle_t handle) {
+                           rn_texture_handle_t   handle) {
   RN_PROFILE_SCOPE();
   (void)ctx;
   (void)handle;
 }
 static void _dmabuf_close(struct rn_vk_texture *texture) {
-  RN_PROFILE_SCOPE(); (void)texture; }
-rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t *state,
+  RN_PROFILE_SCOPE();
+  (void)texture;
+}
+rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_vk_dmabuf_desc_t *desc,
-                                    struct rn_image_t *image) {
+                                    struct rn_image_t                *image) {
   RN_PROFILE_SCOPE();
   (void)state;
   (void)desc;
@@ -5834,9 +5905,9 @@ rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t *state,
 }
 #endif
 
-rn_result_t rn_vk_dmabuf_formats(struct rn_state_t *state,
+rn_result_t rn_vk_dmabuf_formats(struct rn_state_t                   *state,
                                  const struct rn_vk_dmabuf_format_t **formats,
-                                 size_t *count) {
+                                 size_t                              *count) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
