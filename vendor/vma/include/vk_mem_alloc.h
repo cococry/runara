@@ -3690,8 +3690,8 @@ void vma_aligned_free(void *VMA_NULLABLE ptr) { free(ptr); }
 #define VMA_BITSCAN_LSB(mask) VmaBitScanLSB(mask)
 #endif
 
-#ifndef VMA_BITSCAN_MSB Scans integer for index of
-  // first nonzero value from the Most Significant Bit (MSB). If mask is 0 then
+#ifndef VMA_BITSCAN_MSB 
+ // Scans integer for index of first nonzero value from the Most Significant Bit (MSB). If mask is 0 then
   // returns UINT8_MAX
 #define VMA_BITSCAN_MSB(mask) VmaBitScanMSB(mask)
 #endif
