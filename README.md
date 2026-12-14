@@ -188,4 +188,4 @@ You can then link Runara in your own projects using `pkg-config`.
 
 ## Documentation
 
-You can take a look at the [examples](https://github.com/cococry/runara/tree/master/examples) or read the [header file](https://github.com/cococry/runara/blob/master/include/runara/runara.h) to get started with using Runara. For Vulkan specific documentation, see the [Vulkan header file](https://github.com/cococry/runara/blob/master/include/runara/vulkan.h) or the [GLFW Vulkan example](https://github.com/cococry/runara/blob/master/examples/image-vk.c)
+You can take a look at the [examples](https://github.com/cococry/runara/tree/master/examples) or read the [header file](https://github.com/cococry/runara/blob/master/include/runara/runara.h) to get started with using Runara. For Vulkan specific documentation, see the [Vulkan header file](https://github.com/cococry/runara/blob/master/include/runara/vulkan.h) or the [GLFW Vulkan example](https://github.com/cococry/runara/blob/master/examples/image-vk.c). OpenGL specific functions are also documented in the [OpenGL header file](https://github.com/cococry/runara/blob/master/include/runara/opengl.h).
