@@ -22,7 +22,8 @@ void main() {
   vec2 ndc = position / push_data.u_screen_size * 2.0 - 1.0;
 
   gl_Position = vec4(ndc, 0.0, 1.0);
-  v_uv = mix(i_uv.xy, i_uv.zw, a_local_uv);
+  vec2 uv = mix(a_local_uv, a_local_uv.yx, i_params.y);
+  v_uv = mix(i_uv.xy, i_uv.zw, uv);
   v_color = i_color;
   v_layer = int(i_params.z + 0.5);
   v_kind = int(i_params.w + 0.5);

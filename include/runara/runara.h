@@ -165,6 +165,8 @@ struct rn_image_t {
   uint32_t layer;
   /* The uv coordinates of the image */
   float uv[4];
+  /* map destination x to v and destination y to u */
+  bool swap_uv_axes;
   /* use premultiplied alpha blending for this image */
   bool premultiplied;
 };
