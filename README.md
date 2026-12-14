@@ -21,7 +21,7 @@ ligatures via text shaping & more. The text engine is an optional module that ca
 - **Highly embeddable**; does not force any display platform  
 - Ability to supply [custom shaders](https://github.com/cococry/runara/blob/master/examples/custom-shader-gl.c)
 - Sophisticated but optional [text subsystem](https://github.com/cococry/runara/tree/master/src/modules/text)
-- Opt-in partial/damage-driven rendering & presentation that is display platform agnostic 
+- Opt-in [partial/damage-driven rendering](https://github.com/cococry/runara/blob/master/examples/damage-gl.c) & presentation that is display platform agnostic 
 
 ## Example using GLFW & OpenGL
 
