@@ -97,8 +97,9 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
     return RN_ERROR_BAD_STATE;
 
   if (state->damage && (state->damage->partial || state->damage->skipped) &&
-      !rn_damage_intersects(state, (struct rn_rect_t){
-          instance->rect[0], instance->rect[1], instance->rect[2], instance->rect[3]}))
+      !rn_damage_intersects(
+          state, (struct rn_rect_t){instance->rect[0], instance->rect[1],
+                                    instance->rect[2], instance->rect[3]}))
     return RN_OK;
 
   if (renderer->instance_count >= RN_RENDERER_MAX_INSTANCES)
@@ -576,8 +577,9 @@ rn_result_t rn_begin(struct rn_state_t *state) {
     state->damage->frame_target = state->damage->selected;
   }
 
-  rn_result_t result = backend->begin_frame(backend->ctx, renderer->canvas.x,
-      renderer->canvas.y, renderer->canvas.width, renderer->canvas.height);
+  rn_result_t result =
+      backend->begin_frame(backend->ctx, renderer->canvas.x, renderer->canvas.y,
+                           renderer->canvas.width, renderer->canvas.height);
   if (state->damage) {
     state->damage->input_set = false;
     if (result != RN_OK)

@@ -210,7 +210,7 @@ struct rn_vk_frame {
 };
 
 struct rn_vk_context {
-  bool incremental_present;
+  bool                          incremental_present;
   enum rn_vk_target_mode_t      mode;
   struct rn_vk_init_options_t   config;
   struct rn_vk_external_target *external_targets;
@@ -235,20 +235,20 @@ struct rn_vk_context {
   uint64_t                submitted, completed;
   PFN_vkGetSemaphoreFdKHR get_semaphore_fd;
 
-  VkPhysicalDevice                            physical_device;
-  VkDevice                                    device;
-  VkQueue                                     queue;
-  uint32_t                                    queue_family;
-  VkRenderPass                                render_pass;
-  VkRenderPass                                load_pass, stencil_pass;
-  VkFormat                                    stencil_format;
-  struct rn_damage_state_t                   *damage_state;
+  VkPhysicalDevice          physical_device;
+  VkDevice                  device;
+  VkQueue                   queue;
+  uint32_t                  queue_family;
+  VkRenderPass              render_pass;
+  VkRenderPass              load_pass, stencil_pass;
+  VkFormat                  stencil_format;
+  struct rn_damage_state_t *damage_state;
   struct {
     const VkClearRect *rects;
-    uint32_t count;
-    VkRect2D bounds;
+    uint32_t           count;
+    VkRect2D           bounds;
   } damage;
-  VkClearRect repair_rects[RN_DAMAGE_RECTS];
+  VkClearRect                                 repair_rects[RN_DAMAGE_RECTS];
   bool                                        stencil_active;
   VkCommandBuffer                             command_buffer;
   VkCommandPool                               upload_pool;
@@ -303,7 +303,7 @@ struct rn_vk_context {
 static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx);
 static rn_result_t _upload_staging_span(struct rn_vk_context *ctx, size_t size,
                                         struct rn_vk_staging **out,
-                                        size_t *reserved);
+                                        size_t                *reserved);
 static void        _end_atlas_upload(struct rn_vk_frame *frame);
 static void        _shm_barrier(struct rn_vk_context *ctx,
                                 struct rn_vk_texture *texture, bool upload);
@@ -337,7 +337,7 @@ static void        _destroy_stencil_target(struct rn_vk_context        *ctx,
 static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
                                           VkImageView color, VkExtent2D extent,
                                           struct rn_vk_stencil_target *stencil);
-static VkRect2D _damage_rect(struct rn_damage_box_t box);
+static VkRect2D    _damage_rect(struct rn_damage_box_t box);
 static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
                             uint32_t width, uint32_t height, VkExtent2D extent,
                             uint64_t submission, bool prepared);
@@ -407,11 +407,11 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
 static rn_result_t _begin_upload(struct rn_vk_context *ctx);
 static rn_result_t _end_upload(struct rn_vk_context *ctx);
 static void        _image_barrier(VkCommandBuffer command, VkImage image,
-                                  VkImageLayout old_layout,
-                                  VkImageLayout new_layout, uint32_t layers);
+                                  VkImageLayout old_layout, VkImageLayout new_layout,
+                                  uint32_t layers);
 static rn_result_t _record_atlas_upload(struct rn_vk_context       *ctx,
                                         const struct rn_vk_texture *texture,
-                                        VkBufferImageCopy copy,
+                                        VkBufferImageCopy           copy,
                                         const void *pixels, size_t size);
 static rn_result_t _upload_image(struct rn_vk_context *ctx,
                                  struct rn_vk_texture *texture, uint32_t layer,
@@ -465,7 +465,8 @@ static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx) {
   /* beginning the frame already waited for this slot */
   if (!ctx->frame_active) {
     rn_result_t result = _result(
-        ctx, vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
+        ctx,
+        vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
         "vkWaitForFences(upload slot)");
 
     if (result != RN_OK)
@@ -474,7 +475,7 @@ static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx) {
 
   rn_result_t result =
       _result(ctx, vkResetCommandPool(ctx->device, frame->upload_pool, 0),
-               "vkResetCommandPool(frame uploads)");
+              "vkResetCommandPool(frame uploads)");
 
   if (result != RN_OK)
     return result;
@@ -500,7 +501,7 @@ static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx) {
 
 static rn_result_t _upload_staging_span(struct rn_vk_context *ctx, size_t size,
                                         struct rn_vk_staging **out,
-                                        size_t *reserved) {
+                                        size_t                *reserved) {
   RN_PROFILE_SCOPE();
   size_t alignment = ctx->properties.limits.nonCoherentAtomSize;
   if (alignment < ctx->properties.limits.optimalBufferCopyOffsetAlignment)
@@ -1366,7 +1367,7 @@ static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
   if (!prepared) {
     const struct rn_vk_managed_surface_t *surface = ctx->current_surface;
     rn_damage_prepare(damage, extent.width, extent.height,
-                       surface && !surface->damage_valid);
+                      surface && !surface->damage_valid);
     if (x || y || width != extent.width || height != extent.height) {
       damage->frame_target->history.count = 0;
       rn_damage_region_full(&damage->scene, extent.width, extent.height);
@@ -1385,7 +1386,8 @@ static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
 
   for (unsigned i = 0; i < damage->repair.count; i++) {
     ctx->repair_rects[i] = (VkClearRect){
-        .rect = _damage_rect(damage->repair.boxes[i]), .layerCount = 1,
+        .rect = _damage_rect(damage->repair.boxes[i]),
+        .layerCount = 1,
     };
   }
 
@@ -1910,11 +1912,10 @@ static rn_result_t _create_frame_commands(struct rn_vk_context *ctx) {
 
     VkCommandBufferAllocateInfo upload_info = command_info;
     upload_info.commandPool = frame->upload_pool;
-    result = _result(
-        ctx,
-        vkAllocateCommandBuffers(ctx->device, &upload_info,
-                                 &frame->upload_command),
-        "vkAllocateCommandBuffers(frame uploads)");
+    result = _result(ctx,
+                     vkAllocateCommandBuffers(ctx->device, &upload_info,
+                                              &frame->upload_command),
+                     "vkAllocateCommandBuffers(frame uploads)");
 
     if (result != RN_OK)
       return result;
@@ -2029,8 +2030,8 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     return RN_ERROR_BAD_STATE;
 
   rn_result_t result;
-  uint32_t framebuffer_width = width, framebuffer_height = height;
-  bool damage_prepared = false;
+  uint32_t    framebuffer_width = width, framebuffer_height = height;
+  bool        damage_prepared = false;
   if (surface) {
     surface->impl.framebuffer_size(surface->impl.user, &framebuffer_width,
                                    &framebuffer_height);
@@ -2060,7 +2061,8 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
 
     struct rn_damage_state_t *damage = ctx->damage_state;
     if (damage && damage->frame_target && !x && !y &&
-        width == surface->swap_extent.width && height == surface->swap_extent.height) {
+        width == surface->swap_extent.width &&
+        height == surface->swap_extent.height) {
       rn_damage_prepare(damage, width, height, !surface->damage_valid);
       if (!damage->scene.count) {
         damage->skipped = true;
@@ -2241,7 +2243,8 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                          NULL, 0, NULL, 1, &acquire);
   }
 
-  _prepare_damage(ctx, x, y, width, height, extent, submission, damage_prepared);
+  _prepare_damage(ctx, x, y, width, height, extent, submission,
+                  damage_prepared);
   if (ctx->config.prepare_frame)
     ctx->config.prepare_frame(ctx->config.user);
 
@@ -2434,10 +2437,9 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
 
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: submit frame");
-    status =
-        vkQueueSubmit(ctx->queue, frame->uploads_pending ? 2u : 1u,
-                      frame->uploads_pending ? submissions : &submit,
-                      frame->fence);
+    status = vkQueueSubmit(ctx->queue, frame->uploads_pending ? 2u : 1u,
+                           frame->uploads_pending ? submissions : &submit,
+                           frame->fence);
   }
 
   if (status != VK_SUCCESS) {
@@ -2461,7 +2463,7 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
   ctx->frame_submitted = true;
   ctx->frame_index = (ctx->frame_index + 1) % RN_VK_FRAMES_IN_FLIGHT;
 
-  struct rn_damage_state_t *damage_state = ctx->damage_state;
+  struct rn_damage_state_t  *damage_state = ctx->damage_state;
   struct rn_damage_target_t *damage_target =
       damage_state ? damage_state->frame_target : NULL;
   if (damage_target && !valid)
@@ -2469,17 +2471,17 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
 
   if (ctx->mode == RN_VK_TARGET_EXTERNAL) {
     if (damage_target && valid)
-      rn_damage_history_save(&damage_target->history,
-                              &damage_state->scene, frame->submission);
+      rn_damage_history_save(&damage_target->history, &damage_state->scene,
+                             frame->submission);
 
     return RN_OK;
   }
 
-  VkRectLayerKHR rectangles[RN_DAMAGE_RECTS];
+  VkRectLayerKHR     rectangles[RN_DAMAGE_RECTS];
   VkPresentRegionKHR damage = {0};
   if (valid && damage_target && ctx->incremental_present &&
       !rn_damage_region_is_full(&damage_state->scene, ctx->frame_extent.width,
-                                 ctx->frame_extent.height)) {
+                                ctx->frame_extent.height)) {
     for (unsigned i = 0; i < damage_state->scene.count; i++) {
       VkRect2D rect = _damage_rect(damage_state->scene.boxes[i]);
       rectangles[i] = (VkRectLayerKHR){rect.offset, rect.extent, 0};
@@ -2516,7 +2518,7 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
     if (damage_target) {
       if (surface->damage_valid)
         rn_damage_history_save(&damage_target->history, &damage_state->scene,
-                                frame->submission);
+                               frame->submission);
       else
         damage_target->history.count = 0;
     }
@@ -3676,14 +3678,14 @@ static void _image_barrier(VkCommandBuffer command, VkImage image,
 
 static rn_result_t _record_atlas_upload(struct rn_vk_context       *ctx,
                                         const struct rn_vk_texture *texture,
-                                        VkBufferImageCopy copy,
+                                        VkBufferImageCopy           copy,
                                         const void *pixels, size_t size) {
   rn_result_t result = _prepare_frame_uploads(ctx);
   if (result != RN_OK)
     return result;
 
   struct rn_vk_staging *staging;
-  size_t reserved;
+  size_t                reserved;
   result = _upload_staging_span(ctx, size, &staging, &reserved);
   if (result != RN_OK)
     return result;
@@ -3691,7 +3693,8 @@ static rn_result_t _record_atlas_upload(struct rn_vk_context       *ctx,
   copy.bufferOffset = staging->used;
   memcpy((uint8_t *)staging->mapped + staging->used, pixels, size);
   result = _result(
-      ctx, vmaFlushAllocation(ctx->vma, staging->allocation, staging->used, size),
+      ctx,
+      vmaFlushAllocation(ctx->vma, staging->allocation, staging->used, size),
       "vmaFlushAllocation(atlas staging)");
   if (result != RN_OK)
     return result;
@@ -3730,7 +3733,7 @@ static rn_result_t _upload_image(struct rn_vk_context *ctx,
       size < (size_t)width * height * 4u)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  const size_t transfer_size = (size_t)width * height * 4u;
+  const size_t            transfer_size = (size_t)width * height * 4u;
   const VkBufferImageCopy copy = {
       .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                            .baseArrayLayer = layer,
@@ -3917,7 +3920,8 @@ static rn_result_t _create_texture_internal(struct rn_vk_context *ctx,
     if (result != RN_OK)
       goto fail;
 
-    _image_barrier(ctx->upload_command, texture.image, VK_IMAGE_LAYOUT_UNDEFINED,
+    _image_barrier(ctx->upload_command, texture.image,
+                   VK_IMAGE_LAYOUT_UNDEFINED,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, layers);
     result = _end_upload(ctx);
 
@@ -4393,8 +4397,8 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t             *state,
     const struct rn_box_u32_t *box = &regions[i];
     size_t                     row = (size_t)box->width * 4;
     size_t                     size = row * box->height;
-    size_t                reserved;
-    struct rn_vk_staging *staging;
+    size_t                     reserved;
+    struct rn_vk_staging      *staging;
     result = _upload_staging_span(ctx, size, &staging, &reserved);
 
     if (result != RN_OK)

@@ -33,8 +33,8 @@ struct rn_state_t {
   struct rn_log_t       log;
   bool                  owns_log_stream;
 
-  struct rn_backend_impl_t backend;
-  bool                     backend_init;
+  struct rn_backend_impl_t  backend;
+  bool                      backend_init;
   struct rn_damage_state_t *damage;
 
   enum rn_backend_type_t backend_type;
