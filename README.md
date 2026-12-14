@@ -112,7 +112,7 @@ Make sure you have the following build dependencies installed before building Ru
 ## Dependencies
 
 ```text
-meson, ninja, gcc, pkg-config, cglm
+meson, ninja, gcc, pkg-config
 ```
 
 Depending on the rendering backends you want, you will also need:
