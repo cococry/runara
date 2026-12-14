@@ -88,6 +88,8 @@ struct rn_gl_binding {
 };
 
 struct rn_gl_context {
+  struct rn_damage_state_t *damage;
+  bool damage_active;
   GLuint                 vertex_array;
   bool                   state_preserved, vao_bound, viewport_valid;
   bool                   cache_buffer_writes;
@@ -123,11 +125,16 @@ static struct rn_gl_pipeline *_pipeline(struct rn_gl_context *ctx,
 static rn_result_t            _ensure_buffers(struct rn_gl_context *ctx);
 static rn_result_t            _ensure_textures(struct rn_gl_context *ctx);
 static rn_result_t            _ensure_pipelines(struct rn_gl_context *ctx);
+static void _damage_scissor(const struct rn_damage_box_t *box, uint32_t height);
+static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x, uint32_t y,
+                           uint32_t width, uint32_t height);
+static void _clear_damage(const struct rn_damage_state_t *damage);
+static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid);
 static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                                 uint32_t width, uint32_t height);
 static rn_result_t _clear_color(void *backend_ctx, rn_color_t color);
 static rn_result_t _clear_color_buffer(void *backend_ctx);
-static rn_result_t _end_frame(void *backend_ctx);
+static rn_result_t _end_frame(void *backend_ctx, bool valid);
 static rn_result_t _create_buffer(void                          *backend_ctx,
                                   const struct rn_buffer_desc_t *desc,
                                   rn_buffer_handle_t            *out_handle);
@@ -423,12 +430,139 @@ static rn_result_t _ensure_pipelines(struct rn_gl_context *ctx) {
   return RN_OK;
 }
 
+static void _damage_scissor(const struct rn_damage_box_t *box, uint32_t height) {
+  glScissor(box->x1, (GLint)height - box->y2, box->x2 - box->x1, box->y2 - box->y1);
+}
+
+static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x, uint32_t y,
+                           uint32_t width, uint32_t height) {
+  rn_damage_prepare(damage, width, height, false);
+  struct rn_damage_target_t *target = damage->frame_target;
+  if (x || y) {
+    target->history.count = 0;
+    rn_damage_region_full(&damage->scene, width, height);
+    damage->repair = damage->scene;
+  }
+
+  if (!damage->scene.count) {
+    damage->skipped = true;
+    return;
+  }
+
+  struct rn_damage_region_t *repair = &damage->repair;
+  if (!rn_damage_region_is_full(repair, width, height)) {
+    unsigned age = target->present.buffer_age ? target->present.buffer_age(target->present.user) : 0;
+    if (!rn_damage_history_repair_age(&target->history, repair, age))
+      rn_damage_region_full(repair, width, height);
+  }
+
+  rn_damage_set_repair_kind(damage);
+  glDisable(GL_STENCIL_TEST);
+  glDisable(GL_SCISSOR_TEST);
+  if (!damage->partial)
+    return;
+
+  if (repair->count > 1) {
+    GLint framebuffer, type = GL_NONE;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,
+        framebuffer ? GL_STENCIL_ATTACHMENT : GL_STENCIL,
+        GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    if (type == GL_NONE) {
+      repair->boxes[0] = repair->bounds;
+      repair->count = 1;
+    }
+  }
+
+  if (repair->count == 1) {
+    glEnable(GL_SCISSOR_TEST);
+    _damage_scissor(&repair->boxes[0], height);
+    return;
+  }
+
+  /* mark the disjoint repair areas before any real color writes */
+  glStencilMask(1);
+  glClearStencil(0);
+  glClear(GL_STENCIL_BUFFER_BIT);
+  glClearStencil(1);
+  glEnable(GL_SCISSOR_TEST);
+  for (unsigned i = 0; i < repair->count; i++) {
+    _damage_scissor(&repair->boxes[i], height);
+    glClear(GL_STENCIL_BUFFER_BIT);
+  }
+
+  glDisable(GL_SCISSOR_TEST);
+  glStencilMask(0);
+  glStencilFunc(GL_EQUAL, 1, 1);
+  glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+  glEnable(GL_STENCIL_TEST);
+}
+
+static void _clear_damage(const struct rn_damage_state_t *damage) {
+  if (!damage || !damage->partial || damage->repair.count == 1) {
+    glClear(GL_COLOR_BUFFER_BIT);
+    return;
+  }
+
+  glEnable(GL_SCISSOR_TEST);
+  for (unsigned i = 0; i < damage->repair.count; i++) {
+    _damage_scissor(&damage->repair.boxes[i], damage->frame_target->height);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
+
+  glDisable(GL_SCISSOR_TEST);
+}
+
+static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
+  struct rn_damage_target_t *target = damage->frame_target;
+  if (damage->partial) {
+    glDisable(GL_SCISSOR_TEST);
+    if (damage->repair.count > 1) {
+      glDisable(GL_STENCIL_TEST);
+      glStencilMask(~0u);
+      glClearStencil(0);
+    }
+  }
+
+  rn_result_t result = RN_OK;
+  if (valid && target->present.present) {
+    uint32_t width = target->width, height = target->height;
+    if (rn_damage_region_is_full(&damage->scene, width, height)) {
+      result = target->present.present(target->present.user, width, height, NULL);
+    } else {
+      struct rn_damage_rect_t rects[RN_DAMAGE_RECTS];
+      for (unsigned i = 0; i < damage->scene.count; i++) {
+        const struct rn_damage_box_t *box = &damage->scene.boxes[i];
+        rects[i] = (struct rn_damage_rect_t){box->x1, box->y1,
+            (uint32_t)(box->x2 - box->x1), (uint32_t)(box->y2 - box->y1)};
+      }
+
+      const struct rn_damage_t scene = {rects, damage->scene.count};
+      result = target->present.present(target->present.user, width, height, &scene);
+    }
+  }
+
+  if (valid && result == RN_OK)
+    rn_damage_history_save(&target->history, &damage->scene, 0);
+  else
+    target->history.count = 0;
+
+  return result;
+}
+
 static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                                 uint32_t width, uint32_t height) {
   struct rn_gl_context *ctx = backend_ctx;
 
   if (!ctx || width > INT_MAX || height > INT_MAX)
     return RN_ERROR_INVALID_ARGUMENT;
+
+  bool damaged_target = ctx->damage && ctx->damage->frame_target;
+  if (damaged_target) {
+    _begin_damage(ctx->damage, x, y, width, height);
+    if (ctx->damage->skipped)
+      return RN_OK;
+  }
 
   bool changed = false;
   if (!ctx->state_preserved || !ctx->viewport_valid || ctx->viewport[0] != x ||
@@ -447,7 +581,17 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     glBindVertexArray(ctx->vertex_array);
     ctx->vao_bound = true;
   }
-  return changed ? _gl_check(ctx->log, __func__) : RN_OK;
+  if (!changed && !damaged_target)
+    return RN_OK;
+
+  rn_result_t result = _gl_check(ctx->log, __func__);
+  if (damaged_target) {
+    ctx->damage_active = result == RN_OK;
+    if (!ctx->damage_active)
+      _end_damage(ctx->damage, false);
+  }
+
+  return result;
 }
 
 static rn_result_t _clear_color(void *backend_ctx, rn_color_t color) {
@@ -457,7 +601,7 @@ static rn_result_t _clear_color(void *backend_ctx, rn_color_t color) {
     return RN_ERROR_INVALID_ARGUMENT;
 
   glClearColor(color.r, color.g, color.b, color.a);
-  glClear(GL_COLOR_BUFFER_BIT);
+  _clear_damage(ctx->damage_active ? ctx->damage : NULL);
 
   return _gl_check(ctx->log, __func__);
 }
@@ -468,15 +612,23 @@ static rn_result_t _clear_color_buffer(void *backend_ctx) {
   if (!ctx)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  glClear(GL_COLOR_BUFFER_BIT);
+  _clear_damage(ctx->damage_active ? ctx->damage : NULL);
 
   return _gl_check(ctx->log, __func__);
 }
 
-static rn_result_t _end_frame(void *backend_ctx) {
-  return backend_ctx
-             ? _gl_check(((struct rn_gl_context *)backend_ctx)->log, __func__)
-             : RN_ERROR_INVALID_ARGUMENT;
+static rn_result_t _end_frame(void *backend_ctx, bool valid) {
+  struct rn_gl_context *ctx = backend_ctx;
+  if (!ctx)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  rn_result_t result = _gl_check(ctx->log, __func__);
+  if (!ctx->damage_active)
+    return result;
+
+  ctx->damage_active = false;
+  rn_result_t present = _end_damage(ctx->damage, valid && result == RN_OK);
+  return result == RN_OK ? present : result;
 }
 
 static rn_result_t _create_buffer(void                          *backend_ctx,
@@ -1309,6 +1461,7 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
                              const struct rn_allocator_t *alloc,
                              const struct rn_log_t       *log,
                              const void                  *backend_info,
+                             struct rn_damage_state_t    *damage,
                              const char                  *frag_dedicated,
                              const char                  *frag_atlas) {
 
@@ -1357,6 +1510,7 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
   }
 
   memset(ctx, 0, sizeof(*ctx));
+  ctx->damage = damage;
   ctx->cache_buffer_writes = !getenv("RN_GL_FORCE_BUFFER_UPLOAD");
 
   _RN_GL_LOG_TRACE(log, "creating backend vertex array");

@@ -1,7 +1,7 @@
 project(
   'runara',
   'c',
-  version: '4.9.2',
+  version: '5.0.0',
   meson_version: '>= 1.2.0',
   default_options: [
     'c_std=c11',
@@ -14,6 +14,7 @@ project(
 cc = meson.get_compiler('c')
 
 
+dep_cglm = dependency('cglm', required: true)
 dep_m = cc.find_library('m', required: true)
 
 backend_option = get_option('backends')
@@ -26,6 +27,7 @@ runara_sources = [
   'src/log.c',
   'src/backend.c',
   'src/renderer.c',
+  'src/damage.c',
 ]
 
 runara_inc = include_directories('include')
@@ -35,6 +37,7 @@ runara_includes = [
 ]
 
 runara_deps = [
+  dep_cglm,
   dep_m,
 ]
 
@@ -64,6 +67,7 @@ if build_opengl
 
   runara_sources += [
     'src/opengl/backend.c',
+    'src/opengl/egl.c',
     glad_c,
   ]
 
@@ -74,6 +78,10 @@ if build_opengl
   runara_deps += [
     dep_gl,
   ]
+
+  if host_machine.system() != 'windows'
+    runara_deps += cc.find_library('dl', required: false)
+  endif
 
   runara_cflags += [
     '-DRN_HAS_OPENGL=1',
@@ -151,6 +159,7 @@ runara_pc.generate(
   version: meson.project_version(),
   libraries: runara_lib,
   subdirs: ['.', 'runara'],
+  requires: ['cglm'],
   requires_private: runara_module_requires,
 )
 

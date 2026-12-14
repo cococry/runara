@@ -24,6 +24,7 @@
 
 #include "runara/runara.h"
 #include "src/backend.h"
+#include "src/damage.h"
 #include "src/log.h"
 #include "src/renderer.h"
 
@@ -34,6 +35,7 @@ struct rn_state_t {
 
   struct rn_backend_impl_t backend;
   bool                     backend_init;
+  struct rn_damage_state_t *damage;
 
   enum rn_backend_type_t backend_type;
 

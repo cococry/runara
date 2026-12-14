@@ -33,3 +33,10 @@ rn_result_t rn_image_from_gl_texture(struct rn_state_t *state, uint32_t texture,
  * Calling this function invalidates every already cached render state once.
  */
 rn_result_t rn_gl_set_state_preserved(struct rn_state_t *state, bool preserved);
+
+/* Creates a damage target for a borrowed EGL display and surface. Both
+ * handles remain valid while the target is registered.
+ */
+rn_result_t rn_gl_egl_damage_target_create(struct rn_state_t *state,
+                                           void *display, void *surface,
+                                           struct rn_damage_target_t **out);

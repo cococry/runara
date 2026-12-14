@@ -13,10 +13,10 @@
 #include "runara/runara.h"
 #include "runara/vulkan.h"
 
-#define WINDOW_WIDTH 800
+#define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
-#define IMAGE_WIDTH 200.0f
-#define IMAGE_SPEED 120.0f
+#define IMAGE_WIDTH   200.0f
+#define IMAGE_SPEED   120.0f
 
 static struct rn_state_t *state = NULL;
 
@@ -26,8 +26,9 @@ static const char *const *_extensions(void *user, uint32_t *count) {
 }
 
 static VkResult _create_vk_surface(void *user, VkInstance instance,
-                         VkSurfaceKHR *vk_surface) {
-  return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL, vk_surface);
+                                   VkSurfaceKHR *vk_surface) {
+  return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL,
+                                 vk_surface);
 }
 
 static void _get_framebuffer_size(void *user, uint32_t *width,
@@ -93,8 +94,8 @@ int main(int argc, char **argv) {
 
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 
-  window = glfwCreateWindow(WINDOW_WIDTH, WINDOW_HEIGHT,
-                            "Runara Vulkan images", NULL, NULL);
+  window = glfwCreateWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "Runara Vulkan images",
+                            NULL, NULL);
 
   if (!window) {
     fprintf(stderr, "Failed to create GLFW window\n");
@@ -206,26 +207,23 @@ int main(int argc, char **argv) {
       goto cleanup;
     }
 
-    result = rn_draw_rect(
-        state,
-        (struct rn_rect_t){
-            0.0f,
-            0.0f,
-            (float)width,
-            (float)height,
-        },
-        background);
+    result = rn_draw_rect(state,
+                          (struct rn_rect_t){
+                              0.0f,
+                              0.0f,
+                              (float)width,
+                              (float)height,
+                          },
+                          background);
 
     /* Draw 10 alternating images. */
 
     for (uint32_t i = 0; i < 10 && result == RN_OK; i++) {
       bool use_image2 = (i % 2) != 0;
 
-      struct rn_image_t *current_image =
-          use_image2 ? &image2 : &image;
+      struct rn_image_t *current_image = use_image2 ? &image2 : &image;
 
-      float current_height =
-          use_image2 ? image2_height : image_height;
+      float current_height = use_image2 ? image2_height : image_height;
 
       struct rn_rect_t rect = {
           .width = IMAGE_WIDTH,
@@ -241,8 +239,7 @@ int main(int argc, char **argv) {
       result = rn_end(state);
 
     if (result != RN_OK) {
-      fprintf(stderr, "Runara Vulkan drawing failed (error %d)\n",
-              (int)result);
+      fprintf(stderr, "Runara Vulkan drawing failed (error %d)\n", (int)result);
       goto cleanup;
     }
     /* No glfwSwapBuffers():
@@ -273,4 +270,3 @@ cleanup:
 
   return exit_code;
 }
-

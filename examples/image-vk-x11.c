@@ -18,26 +18,26 @@
 #include "runara/runara.h"
 #include "runara/vulkan.h"
 
-#define WINDOW_WIDTH 800
+#define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
-#define IMAGE_WIDTH 200.0f
-#define IMAGE_SPEED 120.0f
+#define IMAGE_WIDTH   200.0f
+#define IMAGE_SPEED   120.0f
 
 struct x11_window_t {
   Display *display;
-  Window window;
-  Atom delete_window;
+  Window   window;
+  Atom     delete_window;
   uint32_t width;
   uint32_t height;
-  bool mapped;
-  bool running;
+  bool     mapped;
+  bool     running;
 };
 
 static const char *const *_instance_extensions(void *user, uint32_t *count);
-static VkResult _create_vk_surface(void *user, VkInstance instance,
-                                VkSurfaceKHR *out_vk_surface);
-static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height);
-static void _process_event(struct x11_window_t *x11, XEvent *event);
+static VkResult           _create_vk_surface(void *user, VkInstance instance,
+                                             VkSurfaceKHR *out_vk_surface);
+static void   _framebuffer_size(void *user, uint32_t *width, uint32_t *height);
+static void   _process_event(struct x11_window_t *x11, XEvent *event);
 static double _elapsed_seconds(const struct timespec *start);
 
 static const char *const *_instance_extensions(void *user, uint32_t *count) {
@@ -53,7 +53,7 @@ static const char *const *_instance_extensions(void *user, uint32_t *count) {
 }
 
 static VkResult _create_vk_surface(void *user, VkInstance instance,
-                                VkSurfaceKHR *out_vk_surface) {
+                                   VkSurfaceKHR *out_vk_surface) {
   struct x11_window_t *x11 = user;
 
   const VkXlibSurfaceCreateInfoKHR info = {
@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
   struct rn_image_t image = {0};
 
   bool image_uploaded = false;
-  int exit_code = EXIT_FAILURE;
+  int  exit_code = EXIT_FAILURE;
 
   x11.display = XOpenDisplay(NULL);
 
@@ -169,7 +169,8 @@ int main(int argc, char **argv) {
   XMapWindow(x11.display, x11.window);
   XFlush(x11.display);
 
-  /* The window must be mapped before managed_surface/swapchain initialization. */
+  /* The window must be mapped before managed_surface/swapchain initialization.
+   */
 
   while (x11.running && !x11.mapped) {
     XEvent event;
@@ -244,7 +245,7 @@ int main(int argc, char **argv) {
 
   rn_result_t result =
       rn_image_dedicated(state, (uint32_t)pixel_width, (uint32_t)pixel_height,
-                        pixels, pixel_bytes, &image);
+                         pixels, pixel_bytes, &image);
 
   stbi_image_free(pixels);
 
@@ -295,7 +296,7 @@ int main(int argc, char **argv) {
     rn_canvas_set_bounds(state, &bounds);
 
     const float available_width = (float)x11.width + IMAGE_WIDTH;
-    float image_x = (float)_elapsed_seconds(&start) * IMAGE_SPEED;
+    float       image_x = (float)_elapsed_seconds(&start) * IMAGE_SPEED;
 
     while (image_x >= available_width)
       image_x -= available_width;

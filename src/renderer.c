@@ -96,6 +96,11 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
   if (!renderer->frame_active)
     return RN_ERROR_BAD_STATE;
 
+  if (state->damage && (state->damage->partial || state->damage->skipped) &&
+      !rn_damage_intersects(state, (struct rn_rect_t){
+          instance->rect[0], instance->rect[1], instance->rect[2], instance->rect[3]}))
+    return RN_OK;
+
   if (renderer->instance_count >= RN_RENDERER_MAX_INSTANCES)
     return RN_ERROR_OVERFLOW;
 
@@ -564,9 +569,22 @@ rn_result_t rn_begin(struct rn_state_t *state) {
   if (!renderer->initialized || renderer->frame_active)
     return RN_ERROR_BAD_STATE;
 
-  RN_RENDERER_CHECK(
-      backend->begin_frame(backend->ctx, renderer->canvas.x, renderer->canvas.y,
-                           renderer->canvas.width, renderer->canvas.height));
+  if (state->damage) {
+    state->damage->partial = false;
+    state->damage->skipped = false;
+    state->damage->presented_with_damage = false;
+    state->damage->frame_target = state->damage->selected;
+  }
+
+  rn_result_t result = backend->begin_frame(backend->ctx, renderer->canvas.x,
+      renderer->canvas.y, renderer->canvas.width, renderer->canvas.height);
+  if (state->damage) {
+    state->damage->input_set = false;
+    if (result != RN_OK)
+      state->damage->frame_target = NULL;
+  }
+
+  RN_RENDERER_CHECK(result);
 
   renderer->instance_count = 0;
   renderer->batch_count = 0;
@@ -586,6 +604,9 @@ rn_result_t rn_clear_color(struct rn_state_t *state, struct rn_color_t color) {
   if (!renderer->initialized)
     return RN_ERROR_BAD_STATE;
 
+  if (renderer->frame_active && rn_frame_skipped(state))
+    return RN_OK;
+
   RN_RENDERER_CHECK(backend->clear_color(backend->ctx, color));
 
   return RN_OK;
@@ -602,6 +623,9 @@ rn_result_t rn_clear_color_buffer(struct rn_state_t *state) {
 
   if (!renderer->initialized)
     return RN_ERROR_BAD_STATE;
+
+  if (renderer->frame_active && rn_frame_skipped(state))
+    return RN_OK;
 
   RN_RENDERER_CHECK(backend->clear_color_buffer(backend->ctx));
 
@@ -682,6 +706,12 @@ rn_result_t rn_end(struct rn_state_t *state) {
   if (!renderer->initialized || !renderer->frame_active)
     return RN_ERROR_BAD_STATE;
 
+  if (rn_frame_skipped(state)) {
+    state->damage->frame_target = NULL;
+    renderer->frame_active = false;
+    return RN_OK;
+  }
+
   rn_result_t result = RN_OK;
 
   if (renderer->instance_count) {
@@ -738,7 +768,10 @@ rn_result_t rn_end(struct rn_state_t *state) {
   }
 
 finish: {
-  rn_result_t end_result = backend->end_frame(backend->ctx);
+  rn_result_t end_result = backend->end_frame(backend->ctx, result == RN_OK);
+  if (state->damage)
+    state->damage->frame_target = NULL;
+
   renderer->frame_active = false;
 
   return result == RN_OK ? end_result : result;

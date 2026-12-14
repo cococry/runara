@@ -6,6 +6,7 @@ if get_option('glfw-examples')
       'image-gl',
       'multi-image-gl',
       'rect-gl',
+      'damage-gl',
       'custom-log-gl',
       'custom-shader-gl',
     ]
@@ -16,6 +17,7 @@ if get_option('glfw-examples')
       'multi-image-vk',
       'image-vk',
       'rect-vk',
+      'damage-vk',
       'rect-benchmark-vk',
       'multi-window-vk',
       'custom-shader-vk',
@@ -77,6 +79,7 @@ endif
 
 foreach name : example_sources
   deps = [runara_dep]
+  c_args = []
 
   if name.endswith('-x11')
     deps += [dep_x11]
@@ -86,10 +89,15 @@ foreach name : example_sources
     deps += [dep_glfw]
   endif
 
+  if name == 'damage-gl' and cc.has_header('EGL/egl.h')
+    c_args += ['-DRN_EXAMPLE_EGL']
+  endif
+
   executable(
     'runara-' + name,
     name + '.c',
     dependencies: deps,
+    c_args: c_args,
     install: false,
   )
 endforeach

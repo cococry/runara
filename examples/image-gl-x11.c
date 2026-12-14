@@ -17,19 +17,19 @@
 
 #include "runara/runara.h"
 
-#define WINDOW_WIDTH 800
+#define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
-#define IMAGE_WIDTH 200.0f
-#define IMAGE_SPEED 120.0f
+#define IMAGE_WIDTH   200.0f
+#define IMAGE_SPEED   120.0f
 
-static void *_gl_load_proc(const char *name);
+static void  *_gl_load_proc(const char *name);
 static double _elapsed_seconds(const struct timespec *start);
 
 static void *_gl_load_proc(const char *name) {
 
   union {
     __GLXextFuncPtr function;
-    void *pointer;
+    void           *pointer;
   } proc = {.function = glXGetProcAddressARB((const GLubyte *)name)};
 
   return proc.pointer;
@@ -46,21 +46,21 @@ static double _elapsed_seconds(const struct timespec *start) {
 int main(int argc, char **argv) {
   const char *image_path = argc > 1 ? argv[1] : "image.png";
 
-  Display *display = NULL;
-  Window window = None;
-  Colormap colormap = None;
-  GLXContext context = NULL;
-  XVisualInfo *visual = NULL;
-  GLXFBConfig *configs = NULL;
+  Display           *display = NULL;
+  Window             window = None;
+  Colormap           colormap = None;
+  GLXContext         context = NULL;
+  XVisualInfo       *visual = NULL;
+  GLXFBConfig       *configs = NULL;
   struct rn_state_t *state = NULL;
 
   struct rn_image_t image = {0};
 
   bool image_uploaded = false;
   bool running = true;
-  int exit_code = EXIT_FAILURE;
-  int width = WINDOW_WIDTH;
-  int height = WINDOW_HEIGHT;
+  int  exit_code = EXIT_FAILURE;
+  int  width = WINDOW_WIDTH;
+  int  height = WINDOW_HEIGHT;
   Atom wm_delete;
 
   display = XOpenDisplay(NULL);
@@ -192,9 +192,9 @@ int main(int argc, char **argv) {
     goto cleanup;
   }
 
-  int pixel_width = 0;
-  int pixel_height = 0;
-  int source_channels = 0;
+  int            pixel_width = 0;
+  int            pixel_height = 0;
+  int            source_channels = 0;
   unsigned char *pixels = stbi_load(image_path, &pixel_width, &pixel_height,
                                     &source_channels, STBI_rgb_alpha);
 
@@ -205,10 +205,10 @@ int main(int argc, char **argv) {
     goto cleanup;
   }
 
-  size_t pixel_bytes = (size_t)pixel_width * (size_t)pixel_height * 4u;
+  size_t      pixel_bytes = (size_t)pixel_width * (size_t)pixel_height * 4u;
   rn_result_t result =
       rn_image_dedicated(state, (uint32_t)pixel_width, (uint32_t)pixel_height,
-                        pixels, pixel_bytes, &image);
+                         pixels, pixel_bytes, &image);
 
   stbi_image_free(pixels);
 
@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
       continue;
 
     const float available_width = (float)width + IMAGE_WIDTH;
-    float image_x = (float)(_elapsed_seconds(&start) * IMAGE_SPEED);
+    float       image_x = (float)(_elapsed_seconds(&start) * IMAGE_SPEED);
 
     while (image_x >= available_width)
       image_x -= available_width;

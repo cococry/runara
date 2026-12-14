@@ -9,10 +9,10 @@
 
 #include "runara/runara.h"
 
-#define WINDOW_WIDTH 800
+#define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
-#define IMAGE_WIDTH 200.0f
-#define IMAGE_SPEED 120.0f
+#define IMAGE_WIDTH   200.0f
+#define IMAGE_SPEED   120.0f
 
 static struct rn_state_t *state = NULL;
 
@@ -22,7 +22,7 @@ static void *_gl_load_proc(const char *name) {
 
   union {
     GLFWglproc function;
-    void *pointer;
+    void      *pointer;
   } proc = {.function = glfwGetProcAddress(name)};
 
   return proc.pointer;
@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
   struct rn_image_t image = {0};
 
   bool image_uploaded = false;
-  int exit_code = EXIT_FAILURE;
+  int  exit_code = EXIT_FAILURE;
 
   if (!glfwInit()) {
     fprintf(stderr, "Failed to initialize GLFW\n");

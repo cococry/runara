@@ -31,9 +31,9 @@ static float _random_unit(void) {
 }
 
 int main(void) {
-  int exit_code = EXIT_FAILURE;
+  int                exit_code = EXIT_FAILURE;
   struct rn_state_t *state = NULL;
-  GLFWwindow *window = NULL;
+  GLFWwindow        *window = NULL;
 
   if (!glfwInit())
     return EXIT_FAILURE;
@@ -44,7 +44,8 @@ int main(void) {
   }
 
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-  window = glfwCreateWindow(1280, 720, "Runara: Rectangles, vsync off", NULL, NULL);
+  window =
+      glfwCreateWindow(1280, 720, "Runara: Rectangles, vsync off", NULL, NULL);
 
   if (!window)
     goto cleanup;
@@ -74,7 +75,8 @@ int main(void) {
   };
 
   struct rn_vk_managed_surface_t *managed_surface = NULL;
-  rn_result_t result = rn_vk_surface_create(state, &surface_impl, &managed_surface);
+  rn_result_t                     result =
+      rn_vk_surface_create(state, &surface_impl, &managed_surface);
 
   if (result != RN_OK) {
     fprintf(stderr, "Could not create a surface without vsync: %s\n",
@@ -84,9 +86,10 @@ int main(void) {
 
   rn_vk_surface_set_current(state, managed_surface);
 
-  /* generate normalized geometry once to keep random generation out of the benchmark */
+  /* generate normalized geometry once to keep random generation out of the
+   * benchmark */
   struct rn_rect_t rectangles[RECT_COUNT];
-  rn_color_t colors[RECT_COUNT];
+  rn_color_t       colors[RECT_COUNT];
   srand((unsigned int)time(NULL));
 
   for (int i = 0; i < RECT_COUNT; ++i) {
@@ -96,15 +99,16 @@ int main(void) {
     rectangles[i] = (struct rn_rect_t){
         _random_unit() * (1.0f - width),
         _random_unit() * (1.0f - height),
-        width, height,
+        width,
+        height,
     };
 
     colors[i] = (rn_color_t){_random_unit(), _random_unit(), _random_unit(), 1};
   }
 
   unsigned int frames = 0;
-  double report_start = glfwGetTime();
-  char title[128];
+  double       report_start = glfwGetTime();
+  char         title[128];
 
   while (!glfwWindowShouldClose(window)) {
     glfwPollEvents();
@@ -137,8 +141,10 @@ int main(void) {
 
     for (int i = 0; i < RECT_COUNT; ++i) {
       const struct rn_rect_t rect = {
-          rectangles[i].x * width, rectangles[i].y * height,
-          rectangles[i].width * width, rectangles[i].height * height,
+          rectangles[i].x * width,
+          rectangles[i].y * height,
+          rectangles[i].width * width,
+          rectangles[i].height * height,
       };
 
       result = rn_draw_rect(state, rect, colors[i]);
@@ -158,9 +164,11 @@ int main(void) {
 
     if (elapsed >= 1.0) {
       double fps = frames / elapsed;
-      snprintf(title, sizeof(title), "Runara: %i rectangles, vsync off | %.1f FPS", RECT_COUNT, fps);
+      snprintf(title, sizeof(title),
+               "Runara: %i rectangles, vsync off | %.1f FPS", RECT_COUNT, fps);
       glfwSetWindowTitle(window, title);
-      printf("%i rectangles | %.1f FPS | %.3f ms/frame\n", RECT_COUNT, fps, 1000.0 / fps);
+      printf("%i rectangles | %.1f FPS | %.3f ms/frame\n", RECT_COUNT, fps,
+             1000.0 / fps);
       fflush(stdout);
       report_start = now;
       frames = 0;

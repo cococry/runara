@@ -11,18 +11,18 @@ static void *_text_gl_load_proc(const char *name);
 static void *_text_gl_load_proc(const char *name) {
   union {
     GLFWglproc function;
-    void *pointer;
+    void      *pointer;
   } proc = {.function = glfwGetProcAddress(name)};
 
   return proc.pointer;
 }
 
 int main(void) {
-  GLFWwindow *window = NULL;
+  GLFWwindow        *window = NULL;
   struct rn_state_t *state = NULL;
-  struct rn_text_t *text = NULL;
-  int exit_code = EXIT_FAILURE;
-  rn_result_t result = RN_OK;
+  struct rn_text_t  *text = NULL;
+  int                exit_code = EXIT_FAILURE;
+  rn_result_t        result = RN_OK;
 
   if (!glfwInit()) {
     fprintf(stderr, "Failed to initialize GLFW\n");
@@ -79,7 +79,8 @@ int main(void) {
       "\n"
       "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum "
       "dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non "
-      "proident, sunt in culpa qui officia deserunt mollit anim id est laborum.";
+      "proident, sunt in culpa qui officia deserunt mollit anim id est "
+      "laborum.";
 
   while (!glfwWindowShouldClose(window)) {
     int width, height;
@@ -107,7 +108,7 @@ int main(void) {
     if (result != RN_OK)
       goto cleanup;
 
-    float wrap_width = width > 72 ? (float)width - 72 : 1;
+    float                    wrap_width = width > 72 ? (float)width - 72 : 1;
     struct rn_text_layout_t *layout = NULL;
     result = rn_text_render_wrapped(text, state, 36, 260, wrapped, font,
                                     wrap_width, &layout);

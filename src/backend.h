@@ -139,6 +139,8 @@ struct rn_draw_indexed_instanced_t {
   uint32_t instance_offset;
 };
 
+struct rn_damage_state_t;
+
 struct rn_backend_impl_t {
   /* Zero uses the renderer default. */
   uint32_t            texture_slots;
@@ -154,7 +156,7 @@ struct rn_backend_impl_t {
 
   rn_result_t (*clear_color_buffer)(void *ctx);
 
-  rn_result_t (*end_frame)(void *ctx);
+  rn_result_t (*end_frame)(void *ctx, bool valid);
 
   /* Buffers */
   rn_result_t (*create_buffer)(void *ctx, const struct rn_buffer_desc_t *desc,
@@ -213,6 +215,7 @@ bool rn_backend_implement(struct rn_backend_impl_t    *impl,
                           enum rn_backend_type_t       type,
                           const struct rn_allocator_t *alloc,
                           const struct rn_log_t *log, const void *backend_info,
+                          struct rn_damage_state_t *damage,
                           const char *frag_dedicated, const char *frag_atlas);
 
 #if defined(RN_HAS_OPENGL) && RN_HAS_OPENGL
@@ -220,6 +223,7 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
                              const struct rn_allocator_t *alloc,
                              const struct rn_log_t       *log,
                              const void                  *backend_info,
+                             struct rn_damage_state_t    *damage,
                              const char                  *frag_dedicated,
                              const char                  *frag_atlas);
 #endif
@@ -229,6 +233,7 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
                              const struct rn_allocator_t *alloc,
                              const struct rn_log_t       *log,
                              const void                  *backend_info,
+                             struct rn_damage_state_t    *damage,
                              const char                  *frag_dedicated,
                              const char                  *frag_atlas);
 #endif

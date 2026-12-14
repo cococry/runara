@@ -1,6 +1,6 @@
 
-#include <stdlib.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
@@ -18,7 +18,7 @@ static const char *const *_extensions(void *user, uint32_t *count) {
 }
 
 static VkResult _create_vk_surface(void *user, VkInstance instance,
-                         VkSurfaceKHR *vk_surface) {
+                                   VkSurfaceKHR *vk_surface) {
   SDL_Window *window = user;
 
   if (!SDL_Vulkan_CreateSurface(window, instance, vk_surface))
@@ -43,10 +43,7 @@ int main(void) {
     return EXIT_FAILURE;
 
   SDL_Window *window = SDL_CreateWindow(
-      "Runara Vulkan",
-      SDL_WINDOWPOS_CENTERED,
-      SDL_WINDOWPOS_CENTERED,
-      800, 600,
+      "Runara Vulkan", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 800, 600,
       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
 
   if (!window) {
@@ -71,8 +68,7 @@ int main(void) {
     return EXIT_FAILURE;
   }
 
-  if (!SDL_Vulkan_GetInstanceExtensions(
-          window, &count, instance_extensions)) {
+  if (!SDL_Vulkan_GetInstanceExtensions(window, &count, instance_extensions)) {
     free(instance_extensions);
     SDL_DestroyWindow(window);
     SDL_Quit();
@@ -180,4 +176,3 @@ int main(void) {
 
   return failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
-

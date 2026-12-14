@@ -177,6 +177,7 @@ struct rn_vk_managed_surface_t {
   uint32_t                        image_index;
   uint32_t                        requested_width, requested_height;
   bool                            resize_pending;
+  bool                            damage_valid;
   struct rn_vk_surface_impl_t     impl;
   struct rn_vk_managed_surface_t *next;
 };
@@ -209,6 +210,7 @@ struct rn_vk_frame {
 };
 
 struct rn_vk_context {
+  bool incremental_present;
   enum rn_vk_target_mode_t      mode;
   struct rn_vk_init_options_t   config;
   struct rn_vk_external_target *external_targets;
@@ -240,7 +242,13 @@ struct rn_vk_context {
   VkRenderPass                                render_pass;
   VkRenderPass                                load_pass, stencil_pass;
   VkFormat                                    stencil_format;
-  struct rn_vk_frame_damage_t                 damage;
+  struct rn_damage_state_t                   *damage_state;
+  struct {
+    const VkClearRect *rects;
+    uint32_t count;
+    VkRect2D bounds;
+  } damage;
+  VkClearRect repair_rects[RN_DAMAGE_RECTS];
   bool                                        stencil_active;
   VkCommandBuffer                             command_buffer;
   VkCommandPool                               upload_pool;
@@ -329,6 +337,10 @@ static void        _destroy_stencil_target(struct rn_vk_context        *ctx,
 static rn_result_t _create_stencil_target(struct rn_vk_context *ctx,
                                           VkImageView color, VkExtent2D extent,
                                           struct rn_vk_stencil_target *stencil);
+static VkRect2D _damage_rect(struct rn_damage_box_t box);
+static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
+                            uint32_t width, uint32_t height, VkExtent2D extent,
+                            uint64_t submission, bool prepared);
 static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
                                VkFramebuffer framebuffer, VkFramebuffer stencil,
                                VkExtent2D extent, VkRect2D *scissor);
@@ -352,7 +364,7 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                                 uint32_t width, uint32_t height);
 static rn_result_t _clear_color(void *backend_ctx, rn_color_t color);
 static rn_result_t _clear_color_buffer(void *backend_ctx);
-static rn_result_t _end_frame(void *backend_ctx);
+static rn_result_t _end_frame(void *backend_ctx, bool valid);
 static rn_result_t _create_buffer(void                          *backend_ctx,
                                   const struct rn_buffer_desc_t *desc,
                                   rn_buffer_handle_t            *out);
@@ -1099,6 +1111,18 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
     ctx->ycbcr_444_enabled = ycbcr444.ycbcr2plane444Formats;
   }
 
+  const char *incremental = VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME;
+  for (uint32_t i = 0; i < extension_count; i++)
+    ctx->incremental_present |= !strcmp(extensions[i], incremental);
+
+  if (ctx->mode == RN_VK_TARGET_MANAGED && ctx->damage_state &&
+      !ctx->incremental_present &&
+      extension_count < sizeof(extensions) / sizeof(extensions[0]) &&
+      _has_device_extensions(ctx, ctx->physical_device, &incremental, 1)) {
+    extensions[extension_count++] = incremental;
+    ctx->incremental_present = true;
+  }
+
   const VkDeviceCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .pNext = ctx->dmabuf_enabled ? &ycbcr : NULL,
@@ -1269,7 +1293,7 @@ static rn_result_t
 _create_stencil_target(struct rn_vk_context *ctx, VkImageView color,
                        VkExtent2D                   extent,
                        struct rn_vk_stencil_target *stencil) {
-  if (!ctx->config.prepare_damage)
+  if (!ctx->damage_state)
     return RN_OK;
 
   const VkImageCreateInfo image = {
@@ -1324,6 +1348,50 @@ _create_stencil_target(struct rn_vk_context *ctx, VkImageView color,
     _destroy_stencil_target(ctx, stencil);
 
   return _result(ctx, status, "stencil target resources");
+}
+
+static VkRect2D _damage_rect(struct rn_damage_box_t box) {
+  return (VkRect2D){{box.x1, box.y1},
+                    {(uint32_t)(box.x2 - box.x1), (uint32_t)(box.y2 - box.y1)}};
+}
+
+static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
+                            uint32_t width, uint32_t height, VkExtent2D extent,
+                            uint64_t submission, bool prepared) {
+  ctx->damage.rects = NULL;
+  struct rn_damage_state_t *damage = ctx->damage_state;
+  if (!damage || !damage->frame_target)
+    return;
+
+  if (!prepared) {
+    const struct rn_vk_managed_surface_t *surface = ctx->current_surface;
+    rn_damage_prepare(damage, extent.width, extent.height,
+                       surface && !surface->damage_valid);
+    if (x || y || width != extent.width || height != extent.height) {
+      damage->frame_target->history.count = 0;
+      rn_damage_region_full(&damage->scene, extent.width, extent.height);
+      damage->repair = damage->scene;
+    }
+  }
+
+  if (!rn_damage_region_is_full(&damage->repair, extent.width, extent.height) &&
+      !rn_damage_history_repair_submission(&damage->frame_target->history,
+                                           &damage->repair, submission))
+    rn_damage_region_full(&damage->repair, extent.width, extent.height);
+
+  rn_damage_set_repair_kind(damage);
+  if (!damage->partial)
+    return;
+
+  for (unsigned i = 0; i < damage->repair.count; i++) {
+    ctx->repair_rects[i] = (VkClearRect){
+        .rect = _damage_rect(damage->repair.boxes[i]), .layerCount = 1,
+    };
+  }
+
+  ctx->damage.rects = ctx->repair_rects;
+  ctx->damage.count = damage->repair.count;
+  ctx->damage.bounds = _damage_rect(damage->repair.bounds);
 }
 
 static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
@@ -1434,6 +1502,7 @@ static void _destroy_swapchain(struct rn_vk_context *ctx) {
   if (surface->swapchain)
     vkDestroySwapchainKHR(ctx->device, surface->swapchain, NULL);
   surface->swapchain = VK_NULL_HANDLE;
+  surface->damage_valid = false;
 }
 
 static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
@@ -1618,7 +1687,7 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
       .compositeAlpha = alpha,
       .presentMode = present_mode,
       /* the WSI may discard pixels behind other windows when clipping */
-      .clipped = ctx->config.prepare_damage ? VK_FALSE : VK_TRUE,
+      .clipped = ctx->damage_state ? VK_FALSE : VK_TRUE,
   };
 
   /* Called only after vkDeviceWaitIdle, which is called before, by the caller
@@ -1959,9 +2028,50 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
       (ctx->mode == RN_VK_TARGET_MANAGED && !surface) || !width || !height)
     return RN_ERROR_BAD_STATE;
 
-  struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
-
   rn_result_t result;
+  uint32_t framebuffer_width = width, framebuffer_height = height;
+  bool damage_prepared = false;
+  if (surface) {
+    surface->impl.framebuffer_size(surface->impl.user, &framebuffer_width,
+                                   &framebuffer_height);
+
+    if (!framebuffer_width || !framebuffer_height)
+      return RN_ERROR_BAD_STATE;
+
+    /* pending resizes need to wait for idle */
+
+    if (surface->resize_pending ||
+        framebuffer_width != surface->requested_width ||
+        framebuffer_height != surface->requested_height) {
+      {
+        RN_PROFILE_SCOPE_NAMED("Vulkan: wait for device idle");
+        result = _result(ctx, vkDeviceWaitIdle(ctx->device),
+                         "vkDeviceWaitIdle(resize)");
+      }
+
+      if (result != RN_OK)
+        return result;
+
+      result = _create_swapchain(ctx, framebuffer_width, framebuffer_height);
+
+      if (result != RN_OK)
+        return result;
+    }
+
+    struct rn_damage_state_t *damage = ctx->damage_state;
+    if (damage && damage->frame_target && !x && !y &&
+        width == surface->swap_extent.width && height == surface->swap_extent.height) {
+      rn_damage_prepare(damage, width, height, !surface->damage_valid);
+      if (!damage->scene.count) {
+        damage->skipped = true;
+        return RN_OK;
+      }
+
+      damage_prepared = true;
+    }
+  }
+
+  struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: wait for frame fence");
     result = _result(
@@ -2007,36 +2117,7 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
 
   struct rn_vk_external_target *target = NULL;
 
-  if (ctx->mode == RN_VK_TARGET_MANAGED) {
-    uint32_t framebuffer_width = width;
-    uint32_t framebuffer_height = height;
-
-    surface->impl.framebuffer_size(surface->impl.user, &framebuffer_width,
-                                   &framebuffer_height);
-
-    if (!framebuffer_width || !framebuffer_height)
-      return RN_ERROR_BAD_STATE;
-
-    /* pending resizes need to wait for idle */
-
-    if (surface->resize_pending ||
-        framebuffer_width != surface->requested_width ||
-        framebuffer_height != surface->requested_height) {
-      {
-        RN_PROFILE_SCOPE_NAMED("Vulkan: wait for device idle");
-        result = _result(ctx, vkDeviceWaitIdle(ctx->device),
-                         "vkDeviceWaitIdle(resize)");
-      }
-
-      if (result != RN_OK)
-        return result;
-
-      result = _create_swapchain(ctx, framebuffer_width, framebuffer_height);
-
-      if (result != RN_OK)
-        return result;
-    }
-
+  if (surface) {
     VkResult status = VK_SUCCESS;
 
     /* acquire the next image from the managed swapchain. simple. */
@@ -2068,6 +2149,7 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
 
       if (result != RN_OK)
         return result;
+      damage_prepared = false;
     }
 
     if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)
@@ -2159,13 +2241,9 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                          NULL, 0, NULL, 1, &acquire);
   }
 
-  ctx->damage = (struct rn_vk_frame_damage_t){0};
-  if (ctx->config.prepare_damage) {
-    struct rn_vk_frame_damage_t damage =
-        ctx->config.prepare_damage(ctx->config.user, extent, submission);
-    if (submission)
-      ctx->damage = damage;
-  }
+  _prepare_damage(ctx, x, y, width, height, extent, submission, damage_prepared);
+  if (ctx->config.prepare_frame)
+    ctx->config.prepare_frame(ctx->config.user);
 
   result = _prepare_frame_waits(ctx, frame);
   if (result != RN_OK)
@@ -2254,7 +2332,7 @@ static rn_result_t _clear_color_buffer(void *backend_ctx) {
   return _clear_color(backend_ctx, (rn_color_t){0});
 }
 
-static rn_result_t _end_frame(void *backend_ctx) {
+static rn_result_t _end_frame(void *backend_ctx, bool valid) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context           *ctx = backend_ctx;
   struct rn_vk_managed_surface_t *surface = ctx ? ctx->current_surface : NULL;
@@ -2383,11 +2461,41 @@ static rn_result_t _end_frame(void *backend_ctx) {
   ctx->frame_submitted = true;
   ctx->frame_index = (ctx->frame_index + 1) % RN_VK_FRAMES_IN_FLIGHT;
 
-  if (ctx->mode == RN_VK_TARGET_EXTERNAL)
-    return RN_OK;
+  struct rn_damage_state_t *damage_state = ctx->damage_state;
+  struct rn_damage_target_t *damage_target =
+      damage_state ? damage_state->frame_target : NULL;
+  if (damage_target && !valid)
+    damage_target->history.count = 0;
 
+  if (ctx->mode == RN_VK_TARGET_EXTERNAL) {
+    if (damage_target && valid)
+      rn_damage_history_save(&damage_target->history,
+                              &damage_state->scene, frame->submission);
+
+    return RN_OK;
+  }
+
+  VkRectLayerKHR rectangles[RN_DAMAGE_RECTS];
+  VkPresentRegionKHR damage = {0};
+  if (valid && damage_target && ctx->incremental_present &&
+      !rn_damage_region_is_full(&damage_state->scene, ctx->frame_extent.width,
+                                 ctx->frame_extent.height)) {
+    for (unsigned i = 0; i < damage_state->scene.count; i++) {
+      VkRect2D rect = _damage_rect(damage_state->scene.boxes[i]);
+      rectangles[i] = (VkRectLayerKHR){rect.offset, rect.extent, 0};
+    }
+
+    damage = (VkPresentRegionKHR){damage_state->scene.count, rectangles};
+  }
+
+  const VkPresentRegionsKHR regions = {
+      .sType = VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR,
+      .swapchainCount = 1,
+      .pRegions = &damage,
+  };
   const VkPresentInfoKHR present = {
       .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+      .pNext = damage.rectangleCount ? &regions : NULL,
       .waitSemaphoreCount = 1,
       .pWaitSemaphores = &render_done,
       .swapchainCount = 1,
@@ -2398,6 +2506,22 @@ static rn_result_t _end_frame(void *backend_ctx) {
   {
     RN_PROFILE_SCOPE_NAMED("Vulkan: present");
     status = vkQueuePresentKHR(surface->present_queue, &present);
+  }
+
+  if (damage_state) {
+    damage_state->presented_with_damage =
+        damage.rectangleCount &&
+        (status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR);
+    surface->damage_valid = damage_target && valid && status == VK_SUCCESS;
+    if (damage_target) {
+      if (surface->damage_valid)
+        rn_damage_history_save(&damage_target->history, &damage_state->scene,
+                                frame->submission);
+      else
+        damage_target->history.count = 0;
+    }
+
+    damage_state->skipped = status == VK_ERROR_OUT_OF_DATE_KHR;
   }
 
   if (status == VK_SUBOPTIMAL_KHR || status == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -3938,6 +4062,7 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
                              const struct rn_allocator_t *alloc,
                              const struct rn_log_t       *log,
                              const void                  *backend_info,
+                             struct rn_damage_state_t    *damage,
                              const char                  *frag_dedicated,
                              const char                  *frag_atlas) {
   RN_PROFILE_SCOPE();
@@ -3970,6 +4095,7 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
   ctx->alloc = alloc;
   ctx->log = log;
   ctx->config = *options;
+  ctx->damage_state = damage;
   ctx->mode = options->mode;
   ctx->active_target = RN_VK_INVALID_TARGET;
   ctx->pipeline = RN_INVALID_HANDLE;
@@ -3991,7 +4117,7 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
       RN_OK)
     goto failed;
 
-  if (ctx->config.prepare_damage && _create_damage_passes(ctx) != RN_OK)
+  if (ctx->damage_state && _create_damage_passes(ctx) != RN_OK)
     goto failed;
 
   if (_create_frame_commands(ctx) != RN_OK)
@@ -4155,6 +4281,7 @@ void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
     ctx->surfaces = ctx->surfaces->next;
     _destroy_swapchain(ctx);
     vkDestroySurfaceKHR(ctx->instance, ctx->current_surface->vk_surface, NULL);
+
     alloc->free(ctx->current_surface, alloc->ctx);
   }
 
@@ -4390,6 +4517,7 @@ rn_vk_surface_create(struct rn_state_t                 *state,
     if (surface->vk_surface)
       vkDestroySurfaceKHR(ctx->instance, surface->vk_surface, NULL);
     ctx->current_surface = previous;
+
     ctx->alloc->free(surface, ctx->alloc->ctx);
     return result;
   }
@@ -4438,8 +4566,20 @@ rn_result_t rn_vk_surface_destroy(struct rn_state_t              *state,
   vkDestroySurfaceKHR(ctx->instance, surface->vk_surface, NULL);
   ctx->current_surface = previous == surface ? NULL : previous;
   *link = surface->next;
+
   ctx->alloc->free(surface, ctx->alloc->ctx);
   return RN_OK;
+}
+
+bool rn_vk_incremental_present_enabled(struct rn_state_t *state) {
+  const struct rn_vk_context *ctx = _state_context(state);
+  return ctx && ctx->mode == RN_VK_TARGET_MANAGED && ctx->damage_state &&
+         ctx->incremental_present;
+}
+
+bool rn_vk_frame_presented_with_damage(struct rn_state_t *state) {
+  const struct rn_vk_context *ctx = _state_context(state);
+  return ctx && ctx->damage_state && ctx->damage_state->presented_with_damage;
 }
 
 rn_result_t

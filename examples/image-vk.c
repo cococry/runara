@@ -12,14 +12,14 @@
 #include "runara/runara.h"
 #include "runara/vulkan.h"
 
-#define WINDOW_WIDTH 800
+#define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
-#define IMAGE_WIDTH 200.0f
-#define IMAGE_SPEED 120.0f
+#define IMAGE_WIDTH   200.0f
+#define IMAGE_SPEED   120.0f
 
 static const char *const *_instance_extensions(void *user, uint32_t *count);
-static VkResult _create_vk_surface(void *user, VkInstance instance,
-                                VkSurfaceKHR *out_vk_surface);
+static VkResult           _create_vk_surface(void *user, VkInstance instance,
+                                             VkSurfaceKHR *out_vk_surface);
 static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height);
 static void _resize_cb(GLFWwindow *window, int width, int height);
 
@@ -30,7 +30,7 @@ static const char *const *_instance_extensions(void *user, uint32_t *count) {
 }
 
 static VkResult _create_vk_surface(void *user, VkInstance instance,
-                                VkSurfaceKHR *out_vk_surface) {
+                                   VkSurfaceKHR *out_vk_surface) {
   GLFWwindow *window = user;
 
   return glfwCreateWindowSurface(instance, window, NULL, out_vk_surface);
@@ -38,8 +38,8 @@ static VkResult _create_vk_surface(void *user, VkInstance instance,
 
 static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height) {
   GLFWwindow *window = user;
-  int w = 0;
-  int h = 0;
+  int         w = 0;
+  int         h = 0;
 
   glfwGetFramebufferSize(window, &w, &h);
 
@@ -64,14 +64,14 @@ static void _resize_cb(GLFWwindow *window, int width, int height) {
 int main(int argc, char **argv) {
   const char *image_path = argc > 1 ? argv[1] : "image.png";
 
-  GLFWwindow *window = NULL;
+  GLFWwindow        *window = NULL;
   struct rn_state_t *state = NULL;
 
   struct rn_image_t image = {0};
 
   bool image_uploaded = false;
   bool glfw_initialized = false;
-  int exit_code = EXIT_FAILURE;
+  int  exit_code = EXIT_FAILURE;
 
   if (!glfwInit()) {
     fprintf(stderr, "Failed to initialize GLFW\n");
@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
     rn_canvas_set_bounds(state, &bounds);
 
     const float available_width = (float)framebuffer_width + IMAGE_WIDTH;
-    float image_x = (float)glfwGetTime() * IMAGE_SPEED;
+    float       image_x = (float)glfwGetTime() * IMAGE_SPEED;
 
     while (image_x >= available_width)
       image_x -= available_width;

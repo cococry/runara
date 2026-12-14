@@ -13,20 +13,20 @@
 
 #include "runara/runara.h"
 
-#define WINDOW_WIDTH 800
+#define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
-#define IMAGE_WIDTH 200.0f
-#define IMAGE_SPEED 120.0f
+#define IMAGE_WIDTH   200.0f
+#define IMAGE_SPEED   120.0f
 
-#define RESET "\033[0m"
-#define DIM "\033[2m"
-#define BOLD "\033[1m"
-#define RED "\033[38;5;203m"
+#define RESET  "\033[0m"
+#define DIM    "\033[2m"
+#define BOLD   "\033[1m"
+#define RED    "\033[38;5;203m"
 #define YELLOW "\033[38;5;221m"
-#define GREEN "\033[38;5;114m"
-#define BLUE "\033[38;5;75m"
-#define CYAN "\033[38;5;80m"
-#define GRAY "\033[38;5;245m"
+#define GREEN  "\033[38;5;114m"
+#define BLUE   "\033[38;5;75m"
+#define CYAN   "\033[38;5;80m"
+#define GRAY   "\033[38;5;245m"
 
 static struct rn_state_t *state = NULL;
 
@@ -36,7 +36,7 @@ static void *_gl_load_proc(const char *name) {
 
   union {
     GLFWglproc function;
-    void *pointer;
+    void      *pointer;
   } proc = {.function = glfwGetProcAddress(name)};
 
   return proc.pointer;
@@ -164,7 +164,7 @@ int main(int argc, char **argv) {
   struct rn_image_t image = {0};
 
   bool image_uploaded = false;
-  int exit_code = EXIT_FAILURE;
+  int  exit_code = EXIT_FAILURE;
 
   if (!glfwInit()) {
     fprintf(stderr, "Failed to initialize GLFW\n");

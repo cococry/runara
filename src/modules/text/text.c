@@ -1,3 +1,25 @@
+/*
+ * Copyright (c) 2026 Luca Machiedo
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
 #include "runara/text.h"
 #include "src/internal.h"
 
@@ -1549,6 +1571,16 @@ static struct rn_rect_t _text_clip(const struct rn_text_t  *text,
     float bottom = fminf(clip.height, text->clip.y + text->clip.height);
     clip.x = fmaxf(0, text->clip.x);
     clip.y = fmaxf(0, text->clip.y);
+    clip.width = fmaxf(0, right - clip.x);
+    clip.height = fmaxf(0, bottom - clip.y);
+  }
+
+  if (state->damage && state->damage->partial) {
+    const struct rn_damage_box_t *bounds = &state->damage->repair.bounds;
+    float right = fminf(clip.x + clip.width, (float)bounds->x2);
+    float bottom = fminf(clip.y + clip.height, (float)bounds->y2);
+    clip.x = fmaxf(clip.x, (float)bounds->x1);
+    clip.y = fmaxf(clip.y, (float)bounds->y1);
     clip.width = fmaxf(0, right - clip.x);
     clip.height = fmaxf(0, bottom - clip.y);
   }

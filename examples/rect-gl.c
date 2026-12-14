@@ -11,7 +11,7 @@ static void *_gl_load_proc(const char *name) {
 
   union {
     GLFWglproc function;
-    void *pointer;
+    void      *pointer;
   } proc = {.function = glfwGetProcAddress(name)};
 
   return proc.pointer;
@@ -62,7 +62,7 @@ int main(void) {
 
     rn_begin(state);
 
-    rn_clear_color(state, (rn_color_t){0.2, 0.2, 0.2, 1.0}); 
+    rn_clear_color(state, (rn_color_t){0.2, 0.2, 0.2, 1.0});
 
     rn_draw_rect(state, (struct rn_rect_t){50, 50, 100, 100},
                  (rn_color_t){1, 0, 0, 1});

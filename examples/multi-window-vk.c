@@ -11,8 +11,9 @@ static const char *const *_extensions(void *user, uint32_t *count) {
 }
 
 static VkResult _create_vk_surface(void *user, VkInstance instance,
-                         VkSurfaceKHR *vk_surface) {
-  return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL, vk_surface);
+                                   VkSurfaceKHR *vk_surface) {
+  return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL,
+                                 vk_surface);
 }
 
 static void _get_framebuffer_size(void *user, uint32_t *width,
@@ -71,7 +72,8 @@ int main(void) {
         .framebuffer_size = _get_framebuffer_size,
     };
 
-    if (rn_vk_surface_create(state, &surface_impl, &managed_surfaces[i]) != RN_OK)
+    if (rn_vk_surface_create(state, &surface_impl, &managed_surfaces[i]) !=
+        RN_OK)
       goto cleanup;
   }
 
@@ -94,7 +96,8 @@ int main(void) {
       rn_vk_surface_set_current(state, managed_surfaces[i]);
 
       const struct rn_box_u32_t bounds = {
-          .width = (uint32_t)width, .height = (uint32_t)height,
+          .width = (uint32_t)width,
+          .height = (uint32_t)height,
       };
 
       rn_canvas_set_bounds(state, &bounds);

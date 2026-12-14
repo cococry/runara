@@ -12,10 +12,10 @@
 #include "runara/runara.h"
 #include "runara/vulkan.h"
 
-#define WINDOW_WIDTH 800
+#define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
-#define IMAGE_WIDTH 200.0f
-#define IMAGE_SPEED 120.0f
+#define IMAGE_WIDTH   200.0f
+#define IMAGE_SPEED   120.0f
 
 static const char *_frag_dedicated =
     "#version 450\n"
@@ -72,15 +72,15 @@ static const char *const *_instance_extensions(void *user, uint32_t *count) {
 }
 
 static VkResult _create_vk_surface(void *user, VkInstance instance,
-                                VkSurfaceKHR *out_vk_surface) {
+                                   VkSurfaceKHR *out_vk_surface) {
   return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL,
                                  out_vk_surface);
 }
 
 static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height) {
   GLFWwindow *window = user;
-  int w = 0;
-  int h = 0;
+  int         w = 0;
+  int         h = 0;
   glfwGetFramebufferSize(window, &w, &h);
   *width = w > 0 ? (uint32_t)w : 0;
   *height = h > 0 ? (uint32_t)h : 0;
@@ -102,7 +102,7 @@ static void _resize_cb(GLFWwindow *window, int width, int height) {
 
 static bool load_image(struct rn_state_t *state, const char *path,
                        struct rn_image_t *image, int *width, int *height) {
-  int channels = 0;
+  int            channels = 0;
   unsigned char *pixels =
       stbi_load(path, width, height, &channels, STBI_rgb_alpha);
 
@@ -120,7 +120,7 @@ static bool load_image(struct rn_state_t *state, const char *path,
   }
 
   const size_t pixel_bytes = (size_t)*width * (size_t)*height * 4u;
-  rn_result_t result = rn_image_dedicated(
+  rn_result_t  result = rn_image_dedicated(
       state, (uint32_t)*width, (uint32_t)*height, pixels, pixel_bytes, image);
   stbi_image_free(pixels);
 
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
   const char *image_path = argc > 1 ? argv[1] : "image.png";
   const char *image2_path = argc > 2 ? argv[2] : "image2.jpg";
 
-  GLFWwindow *window = NULL;
+  GLFWwindow        *window = NULL;
   struct rn_state_t *state = NULL;
 
   struct rn_image_t image = {0};
@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
 
   bool image_uploaded = false;
   bool image2_uploaded = false;
-  int exit_code = EXIT_FAILURE;
+  int  exit_code = EXIT_FAILURE;
 
   if (!glfwInit()) {
     fprintf(stderr, "Failed to initialize GLFW\n");
@@ -257,7 +257,7 @@ int main(int argc, char **argv) {
     rn_canvas_set_bounds(state, &bounds);
 
     const float available_width = (float)framebuffer_width + IMAGE_WIDTH;
-    float image_x = (float)glfwGetTime() * IMAGE_SPEED;
+    float       image_x = (float)glfwGetTime() * IMAGE_SPEED;
 
     while (image_x >= available_width)
       image_x -= available_width;
@@ -277,7 +277,7 @@ int main(int argc, char **argv) {
                      background);
 
     for (uint32_t i = 0; i < 10 && result == RN_OK; ++i) {
-      const bool use_image2 = (i % 2) != 0;
+      const bool         use_image2 = (i % 2) != 0;
       struct rn_image_t *current_image = use_image2 ? &image2 : &image;
       const float current_height = use_image2 ? image2_height : image_height;
 

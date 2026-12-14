@@ -164,11 +164,23 @@ struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
   _log_init(state, &options->log);
   RN_TRACE(state->log, "Log initialized");
 
+  if (options->enable_damage) {
+    state->damage = allocator.alloc(sizeof(*state->damage), allocator.ctx);
+    if (!state->damage) {
+      RN_ERROR(state->log, "failed to allocate damage state");
+      rn_state_fini(state);
+      return NULL;
+    }
+
+    *state->damage = (struct rn_damage_state_t){0};
+  }
+
   if (!rn_backend_implement(&state->backend, options->render_backend,
                             &state->allocator, &state->log,
                             options->render_backend == RN_RENDER_BACKEND_VULKAN
                                 ? (const void *)options->vk_options
                                 : (const void *)&options->gl_load_proc,
+                            state->damage,
                             options->shader_fragment_dedicated_src,
                             options->shader_fragment_atlas_src)) {
     RN_FATAL(state->log, "Failed to implement rendering backend (Backend: %s)",
@@ -220,6 +232,7 @@ void rn_state_fini(struct rn_state_t *state) {
   if (state->backend_init)
     rn_backend_fini(&state->backend, state->backend_type, &state->allocator);
 
+  rn_damage_state_fini(state);
   if (state->owns_log_stream)
     fclose(state->log.stream);
 

@@ -1,9 +1,9 @@
 #pragma once
 
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdarg.h>
 #include <stdio.h>
 
 /* A color specified by 0.0-1.0 RGBA channels. */
@@ -18,6 +18,18 @@ struct rn_box_u32_t {
 
 /* Opaque runara state object */
 struct rn_state_t;
+struct rn_damage_target_t;
+
+/* the rectangles are in framebuffer pixels with a top-left origin */
+struct rn_damage_rect_t {
+  int32_t x, y;
+  uint32_t width, height;
+};
+
+struct rn_damage_t {
+  const struct rn_damage_rect_t *rects;
+  size_t count;
+};
 
 typedef void *(*rn_alloc_fn_t)(size_t size, void *ctx);
 typedef void *(*rn_realloc_fn_t)(void *ptr, size_t size, void *ctx);
@@ -27,10 +39,10 @@ typedef void (*rn_free_fn_t)(void *ptr, void *ctx);
  * specified for a valid custom allocator. The ctx pointer can be used as
  * user data and is passed to all allocation functions. */
 struct rn_allocator_t {
-  rn_alloc_fn_t alloc;
+  rn_alloc_fn_t   alloc;
   rn_realloc_fn_t realloc;
-  rn_free_fn_t free;
-  void *ctx;
+  rn_free_fn_t    free;
+  void           *ctx;
 };
 
 /* Specifies a logging level */
@@ -44,7 +56,7 @@ enum rn_log_level_t {
 };
 
 /* Specifies the callback to use for emitting an individual log entry */
-typedef void (*rn_log_write_fn_t)(FILE * stream, enum rn_log_level_t level,
+typedef void (*rn_log_write_fn_t)(FILE *stream, enum rn_log_level_t level,
                                   const char *subsystem, const char *function,
                                   const char *file, int line, const char *fmt,
                                   va_list args);
@@ -94,6 +106,11 @@ struct rn_init_options_t {
   /* The render backend to use for this Runara state */
   enum rn_backend_type_t render_backend;
 
+  /* Enables optional partial rendering and presentation. If enabled, use
+   * rn_set_frame_damage() to tell runara to only present/redraw in the specified
+   * regions. */
+  bool enable_damage;
+
   /* Optional, but needs to be supplied for OpenGL */
   const rn_gl_load_proc gl_load_proc;
   /* Optional, but needs to be supplied for Vulkan */
@@ -138,7 +155,7 @@ typedef uint32_t rn_pipeline_handle_t;
 /* Specifies data for an Image */
 struct rn_image_t {
   enum rn_image_storage_t storage;
-  rn_texture_handle_t texture;
+  rn_texture_handle_t     texture;
   /* The width in pixels of the image*/
   uint32_t width;
   /* The height in pixels of the image*/
@@ -162,6 +179,19 @@ typedef enum rn_result_t {
   RN_ERROR_ATLAS_FULL
 } rn_result_t;
 
+/* optional presentation for a host-owned display target. the rectangles
+ * describe changes since the last presentation, with NULL for full damage.
+ * buffer_age returning zero means the buffer contents are unavailable. destroy
+ * is called when a successfully created damage target is destroyed.
+ */
+struct rn_present_impl_t {
+  void *user;
+  unsigned (*buffer_age)(void *user);
+  rn_result_t (*present)(void *user, uint32_t width, uint32_t height,
+                         const struct rn_damage_t *damage);
+  void (*destroy)(void *user);
+};
+
 /* Get the human readable string from an rn_result_t. */
 const char *rn_result_to_str(rn_result_t result);
 
@@ -171,11 +201,11 @@ const char *rn_result_to_str(rn_result_t result);
  * texture.
  */
 rn_result_t rn_image_dedicated(struct rn_state_t *state, uint32_t width,
-                              uint32_t height, const void *rgba,
-                              size_t byte_count, struct rn_image_t *image);
+                               uint32_t height, const void *rgba,
+                               size_t byte_count, struct rn_image_t *image);
 
 /* update a dedicated image or atlas region in place, outside rn_begin/rn_end
- * region is relative to the image, or null for the entire image
+ * region is relative to the image, or NULL for the entire image
  * pixels are tightly packed rgba8 rows covering region
  * borrowed images and dma-buf imports cannot be updated this way */
 rn_result_t rn_image_update(struct rn_state_t         *state,
@@ -188,13 +218,45 @@ rn_result_t rn_image_update(struct rn_state_t         *state,
  * rn_image_t image. The returned image is a subsection of the renderer-managed
  * 3D atlas texture with ready UVs. */
 rn_result_t rn_image_atlas(struct rn_state_t *state, uint32_t width,
-                            uint32_t height, const void *rgba,
-                            size_t byte_count, struct rn_image_t *image);
+                           uint32_t height, const void *rgba, size_t byte_count,
+                           struct rn_image_t *image);
 /* Destroy a texture. */
 void rn_texture_release(struct rn_state_t *state, struct rn_image_t *image);
 
 /* Begin drawing with Runara. */
 rn_result_t rn_begin(struct rn_state_t *state);
+
+/* Supplies changes since the last presentation for the selected target. the
+ * rectangle storage remains valid through rn_begin. NULL requests a full
+ * redraw, and an empty region means the scene did not change. a new or
+ * invalidated output needs a full redraw before it can reuse pixels.
+ */
+rn_result_t rn_set_frame_damage(struct rn_state_t *state,
+                                const struct rn_damage_t *damage);
+/* clears the selected target's history after its contents become unknown */
+void rn_invalidate_damage(struct rn_state_t *state);
+/* Creates one damage history per output. Present can supply
+ * opengl buffer age and presentation callbacks, or be NULL. If present is NULL,
+ * partial presentation will not happen. The egl helper
+ * rn_gl_egl_damage_target_create() in <runara/opengl.h> supplies the present
+ * callbacks for an egl surface, use this if you don't want to manually do the
+ * EGL plumbing.
+ */
+rn_result_t rn_damage_target_create(struct rn_state_t *state,
+                                     const struct rn_present_impl_t *present,
+                                     struct rn_damage_target_t **out);
+/* Selects the damage target for the output between frames, before supplying
+ * frame damage. NULL disables tracking and clears the deselected history.
+ */
+rn_result_t rn_damage_target_set(struct rn_state_t *state,
+                                  struct rn_damage_target_t *target);
+void rn_damage_target_destroy(struct rn_state_t *state,
+                               struct rn_damage_target_t *target);
+/* Reports whether the last frame was skipped or its swapchain was out of date */
+bool rn_frame_skipped(const struct rn_state_t *state);
+/* Tests framebuffer coordinates against the current frame's repair region and
+ * check if they are inside */
+bool rn_damage_intersects(const struct rn_state_t *state, struct rn_rect_t rect);
 
 /* Clear color buffer with a specified color. */
 rn_result_t rn_clear_color(struct rn_state_t *state, struct rn_color_t color);
@@ -206,19 +268,19 @@ rn_result_t rn_draw_rect(struct rn_state_t *state, struct rn_rect_t rect,
                          struct rn_color_t color);
 
 /* Draw a texture from an rn_image_t with a tint at a given rect. */
-rn_result_t rn_draw_texture(struct rn_state_t *state,
+rn_result_t rn_draw_texture(struct rn_state_t       *state,
                             const struct rn_image_t *image,
                             struct rn_rect_t rect, struct rn_color_t tint);
 
 /* End drawing with Runara. */
 rn_result_t rn_end(struct rn_state_t *state);
 
-/* Init runara state. */ 
+/* Init runara state. */
 struct rn_state_t *rn_state_init(const struct rn_init_options_t *options);
 
 /* Destroy runara state. */
 void rn_state_fini(struct rn_state_t *state);
 
 /* Set canvas bounds. */
-void rn_canvas_set_bounds(struct rn_state_t *state,
+void rn_canvas_set_bounds(struct rn_state_t         *state,
                           const struct rn_box_u32_t *canvas);

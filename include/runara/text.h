@@ -66,7 +66,7 @@ struct rn_text_font_metrics_t {
   int32_t line_height;
   /* the scale of the font in pixels */
   float scale;
-  /* wether or not the font is colored (emoji fonts are colored for example) */ 
+  /* wether or not the font is colored (emoji fonts are colored for example) */
   bool colored;
 };
 
@@ -86,37 +86,36 @@ rn_result_t rn_text_font_at_size(struct rn_text_font_manager_t *manager,
                                  rn_text_font_handle_t *resized);
 /* returns RN_OK if the font backed by the handle is scalable,
  * RN_ERROR_INVALID_ARGUMENT if not */
-rn_result_t
-rn_text_font_is_scalable(struct rn_text_font_manager_t *manager,
-                              rn_text_font_handle_t font);
+rn_result_t rn_text_font_is_scalable(struct rn_text_font_manager_t *manager,
+                                     rn_text_font_handle_t          font);
 /* get metrics of a given font by handle */
 rn_result_t rn_text_font_metrics(struct rn_text_font_manager_t *manager,
-                                 rn_text_font_handle_t font,
+                                 rn_text_font_handle_t          font,
                                  struct rn_text_font_metrics_t *metrics);
 /* return the size in pixels of the font backed by the font handle */
 rn_result_t rn_text_font_requested_size(struct rn_text_font_manager_t *manager,
-                                        rn_text_font_handle_t font,
-                                        uint32_t *size);
-/* get the ascender of a font by handle */ 
+                                        rn_text_font_handle_t          font,
+                                        uint32_t                      *size);
+/* get the ascender of a font by handle */
 rn_result_t rn_text_font_ascender(struct rn_text_font_manager_t *manager,
-                                  rn_text_font_handle_t font,
-                                  int32_t *ascender);
-/* get the descender of a font by handle */ 
+                                  rn_text_font_handle_t          font,
+                                  int32_t                       *ascender);
+/* get the descender of a font by handle */
 rn_result_t rn_text_font_descender(struct rn_text_font_manager_t *manager,
-                                   rn_text_font_handle_t font,
-                                   int32_t *descender);
+                                   rn_text_font_handle_t          font,
+                                   int32_t                       *descender);
 /* get the line height of a font */
 rn_result_t rn_text_font_line_height(struct rn_text_font_manager_t *manager,
-                                     rn_text_font_handle_t font,
-                                     int32_t *height);
+                                     rn_text_font_handle_t          font,
+                                     int32_t                       *height);
 /* get the scale of a font */
 rn_result_t rn_text_font_scale(struct rn_text_font_manager_t *manager,
                                rn_text_font_handle_t font, float *scale);
 /* writes true into *colored if the font is colored and false if not  */
 rn_result_t rn_text_font_is_colored(struct rn_text_font_manager_t *manager,
                                     rn_text_font_handle_t font, bool *colored);
-/* retrieves a cached glyph by index if it was already loaded or loads it if not,
- * and puts it into *glyph */
+/* retrieves a cached glyph by index if it was already loaded or loads it if
+ * not, and puts it into *glyph */
 rn_result_t
 rn_text_font_get_or_load_glyph(struct rn_text_font_manager_t *manager,
                                rn_text_font_handle_t font, uint32_t glyph_index,
@@ -133,7 +132,7 @@ void rn_text_font_shaped_glyphs_free(struct rn_text_shaped_glyph_t *glyphs);
 /* writes true into *supported if the font supports the text with the given
  * properties and false if not */
 rn_result_t rn_text_font_supports_text(struct rn_text_font_manager_t *manager,
-                                       rn_text_font_handle_t font,
+                                       rn_text_font_handle_t          font,
                                        const char *text, size_t length,
                                        uint8_t bidi_level, uint32_t script_tag,
                                        bool *supported);
@@ -155,7 +154,7 @@ struct rn_text_layout_metrics_t {
   float line_height;
   /* the ascender of the layed out text */
   float ascender;
-  /* the number of lines in the layed out text */ 
+  /* the number of lines in the layed out text */
   size_t line_count;
 };
 
@@ -191,7 +190,7 @@ void rn_text_fini(struct rn_text_t *text);
 struct rn_text_font_manager_t *rn_text_font_manager(struct rn_text_t *text);
 /* set the clipping rectangle in the same logical coordinates as rendered text.
  * pass NULL to use the full canvas */
-rn_result_t rn_text_set_clip(struct rn_text_t *text,
+rn_result_t rn_text_set_clip(struct rn_text_t       *text,
                              const struct rn_rect_t *clip);
 /* forget cached atlas locations so the text renderer can use another runara
  * state. the previous state's atlas images stay owned by that state */
@@ -207,7 +206,7 @@ struct rn_color_t rn_text_color(const struct rn_text_t *text);
 /* load fallback fonts that will be used across all rendered text runs when an
  * encoutered glyph/grapheme is not supported by the primary font that the text
  * is rendered with. */
-rn_result_t rn_text_set_fallback_fonts(struct rn_text_t *text,
+rn_result_t rn_text_set_fallback_fonts(struct rn_text_t  *text,
                                        const char *const *paths, size_t count,
                                        const char *preferred_emoji);
 /* register a font at the given path, size and face index and put its handle
@@ -231,7 +230,7 @@ rn_result_t rn_text_measure_with_options(
 /* measure text without a wrapping width and put the layout into *layout.
  * release it with rn_text_layout_release when done */
 rn_result_t rn_text_measure(struct rn_text_t *text, const char *value,
-                            rn_text_font_handle_t font,
+                            rn_text_font_handle_t     font,
                             struct rn_text_layout_t **layout);
 /* keep an additional reference to a text layout */
 void rn_text_layout_retain(struct rn_text_layout_t *layout);
@@ -239,7 +238,7 @@ void rn_text_layout_retain(struct rn_text_layout_t *layout);
 void rn_text_layout_release(struct rn_text_layout_t *layout);
 /* put the metrics of the given text layout into *metrics. dimensions are in
  * logical pixels */
-rn_result_t rn_text_layout_metrics(const struct rn_text_layout_t *layout,
+rn_result_t rn_text_layout_metrics(const struct rn_text_layout_t   *layout,
                                    struct rn_text_layout_metrics_t *metrics);
 /* lay out text within the given logical width while preserving its structure
  * and source byte offsets. put the result into *layout and release it with
@@ -258,7 +257,7 @@ void rn_text_preserved_layout_release(
  * dimensions are in logical pixels */
 rn_result_t rn_text_preserved_layout_metrics(
     const struct rn_text_preserved_layout_t *layout,
-    struct rn_text_layout_metrics_t *metrics);
+    struct rn_text_layout_metrics_t         *metrics);
 /* put the line at the given zero-based row into *line. the displayed text
  * stays owned by the layout */
 rn_result_t
@@ -267,7 +266,7 @@ rn_text_preserved_line(const struct rn_text_preserved_layout_t *layout,
 /* get the zero-based row containing the given byte offset in the original
  * text */
 size_t rn_text_preserved_row_at(const struct rn_text_preserved_layout_t *layout,
-                                size_t byte);
+                                size_t                                   byte);
 /* map a byte offset in the original text to a byte offset in the displayed
  * text of the given row */
 size_t rn_text_preserved_display_offset(
@@ -299,7 +298,7 @@ void rn_text_selection_spans_free(struct rn_text_span_t *spans);
  * put the original text's byte offset into *byte and the zero-based row into
  * *row. nearest selects the closest caret stop */
 rn_result_t
-rn_text_preserved_caret_at(struct rn_text_t *text,
+rn_text_preserved_caret_at(struct rn_text_t                        *text,
                            const struct rn_text_preserved_layout_t *layout,
                            rn_text_font_handle_t font, float x, float y,
                            bool nearest, size_t *byte, size_t *row);
@@ -311,28 +310,28 @@ rn_result_t rn_text_render(struct rn_text_t *text, struct rn_state_t *state,
 /* render an existing layout at x and y within the given logical width.
  * center the lines if centered is true, otherwise right-align rtl lines.
  * call between rn_begin and rn_end */
-rn_result_t rn_text_render_layout(struct rn_text_t *text,
+rn_result_t rn_text_render_layout(struct rn_text_t  *text,
                                   struct rn_state_t *state, float x, float y,
                                   const struct rn_text_layout_t *layout,
                                   float width, bool centered);
 /* lay out and render text at x and y with wrapping at the given logical width.
  * put the layout into *layout and release it with rn_text_layout_release when
  * done. call between rn_begin and rn_end */
-rn_result_t rn_text_render_wrapped(struct rn_text_t *text,
+rn_result_t rn_text_render_wrapped(struct rn_text_t  *text,
                                    struct rn_state_t *state, float x, float y,
-                                   const char *value,
+                                   const char           *value,
                                    rn_text_font_handle_t font, float width,
                                    struct rn_text_layout_t **layout);
 /* render wrapped text at x and y, centered within the given logical width.
  * call between rn_begin and rn_end */
-rn_result_t rn_text_render_centered(struct rn_text_t *text,
+rn_result_t rn_text_render_centered(struct rn_text_t  *text,
                                     struct rn_state_t *state, float x, float y,
-                                    const char *value,
+                                    const char           *value,
                                     rn_text_font_handle_t font, float width);
 /* render wrapped text at x and y, drawing only complete lines between
  * clip_top and clip_bottom. width is relative to x. call between rn_begin
  * and rn_end */
-rn_result_t rn_text_render_viewport(struct rn_text_t *text,
+rn_result_t rn_text_render_viewport(struct rn_text_t  *text,
                                     struct rn_state_t *state, float x, float y,
                                     float clip_top, float clip_bottom,
                                     float width, const char *value,

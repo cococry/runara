@@ -10,8 +10,9 @@ static const char *const *_extensions(void *user, uint32_t *count) {
 }
 
 static VkResult _create_vk_surface(void *user, VkInstance instance,
-                         VkSurfaceKHR *vk_surface) {
-  return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL, vk_surface);
+                                   VkSurfaceKHR *vk_surface) {
+  return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL,
+                                 vk_surface);
 }
 
 static void _get_framebuffer_size(void *user, uint32_t *width,
@@ -102,7 +103,7 @@ int main(void) {
 
     if (rn_end(state) != RN_OK)
       break;
-    
+
     /* No glfwSwapBuffers():
      * Runara handles Vulkan presentation in rn_end().
      */
