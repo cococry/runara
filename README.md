@@ -8,7 +8,7 @@ manner**. One can upload texture data into Runara's managed texture atlas or to 
 
 
 Runara also implements a sophisticated **2D text engine** that supports layouting, fallback fonts, bidi, unicode rendering, colored emojis, 
-ligatures via text shaping & more. The text engine is an optional module that can be enabled if needed.  
+ligatures via text shaping, **multi-level caching** & more. The text engine is an optional module that can be enabled if needed.  
 
 ---
 <br>
