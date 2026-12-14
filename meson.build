@@ -13,8 +13,6 @@ project(
 
 cc = meson.get_compiler('c')
 
-
-dep_cglm = dependency('cglm', required: true)
 dep_m = cc.find_library('m', required: true)
 
 backend_option = get_option('backends')
