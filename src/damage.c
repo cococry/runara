@@ -387,6 +387,36 @@ bool rn_frame_skipped(const struct rn_state_t *state) {
   return state && state->damage && state->damage->skipped;
 }
 
+bool rn_get_frame_damage_rect(const struct rn_state_t *state, size_t index,
+                              struct rn_damage_rect_t *rect) {
+  if (!state || !rect || rn_frame_skipped(state))
+    return false;
+
+  const struct rn_damage_state_t *damage = state->damage;
+  if (damage &&
+      (damage->partial || (damage->selected && damage->repair.count))) {
+    if (index >= damage->repair.count)
+      return false;
+
+    const struct rn_damage_box_t *box = &damage->repair.boxes[index];
+    *rect = (struct rn_damage_rect_t){
+        box->x1,
+        box->y1,
+        (uint32_t)((int64_t)box->x2 - box->x1),
+        (uint32_t)((int64_t)box->y2 - box->y1),
+    };
+  } else {
+    if (index)
+      return false;
+
+    const struct rn_box_u32_t *canvas = &state->renderer.canvas;
+    *rect = (struct rn_damage_rect_t){(int32_t)canvas->x, (int32_t)canvas->y,
+                                      canvas->width, canvas->height};
+  }
+
+  return true;
+}
+
 bool rn_damage_intersects(const struct rn_state_t *state,
                           struct rn_rect_t         rect) {
   const struct rn_damage_state_t *damage = state ? state->damage : NULL;

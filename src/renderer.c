@@ -675,8 +675,8 @@ rn_result_t rn_draw_texture(struct rn_state_t       *state,
       .rect = {rect.x, rect.y, rect.width, rect.height},
       .color = {tint.r, tint.g, tint.b, tint.a},
       .uv = {image->uv[0], image->uv[1], image->uv[2], image->uv[3]},
-      .params = {0.0f, image->swap_uv_axes ? 1.0f : 0.0f,
-                 (float)image->layer, 2.0f},
+      .params = {0.0f, image->swap_uv_axes ? 1.0f : 0.0f, (float)image->layer,
+                 2.0f},
   };
 
   if (image->premultiplied) {

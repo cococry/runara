@@ -12,8 +12,8 @@ static VkResult           _create_vk_surface(void *user, VkInstance instance,
                                              VkSurfaceKHR *surface);
 static void               _get_framebuffer_size(void *user, uint32_t *width,
                                                 uint32_t *height);
-static double             _bounce(double position, double *velocity, double edge,
-                                  double elapsed);
+static double _bounce(double position, double *velocity, double edge,
+                      double elapsed);
 
 static const char *const *_extensions(void *user, uint32_t *count) {
   (void)user;
@@ -25,7 +25,8 @@ static VkResult _create_vk_surface(void *user, VkInstance instance,
   return glfwCreateWindowSurface(instance, (GLFWwindow *)user, NULL, surface);
 }
 
-static void _get_framebuffer_size(void *user, uint32_t *width, uint32_t *height) {
+static void _get_framebuffer_size(void *user, uint32_t *width,
+                                  uint32_t *height) {
   int w, h;
   glfwGetFramebufferSize((GLFWwindow *)user, &w, &h);
   *width = w > 0 ? (uint32_t)w : 0;
@@ -61,7 +62,8 @@ int main(void) {
   }
 
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-  GLFWwindow *window = glfwCreateWindow(800, 600, "Runara Vulkan damage", NULL, NULL);
+  GLFWwindow *window =
+      glfwCreateWindow(800, 600, "Runara Vulkan damage", NULL, NULL);
   if (!window) {
     glfwTerminate();
     return EXIT_FAILURE;
@@ -85,7 +87,7 @@ int main(void) {
   };
 
   struct rn_state_t *state = rn_state_init(&options);
-  rn_result_t result = state ? RN_OK : RN_ERROR_BACKEND;
+  rn_result_t        result = state ? RN_OK : RN_ERROR_BACKEND;
   if (!state)
     goto done;
 
@@ -116,10 +118,10 @@ int main(void) {
            "frame.\n");
   }
 
-  struct rn_box_u32_t canvas = {0};
+  struct rn_box_u32_t     canvas = {0};
   struct rn_damage_rect_t previous = {0};
-  double x = 70.0, y = 50.0, vx = 300.0, vy = 220.0;
-  double last_time = glfwGetTime();
+  double                  x = 70.0, y = 50.0, vx = 300.0, vy = 220.0;
+  double                  last_time = glfwGetTime();
 
   while (!glfwWindowShouldClose(window)) {
     glfwPollEvents();
@@ -130,7 +132,8 @@ int main(void) {
 
     int width, height;
     glfwGetFramebufferSize(window, &width, &height);
-    if (width <= 0 || height <= 0 || glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+    if (width <= 0 || height <= 0 ||
+        glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
       canvas = (struct rn_box_u32_t){0};
       continue;
     }
@@ -141,7 +144,8 @@ int main(void) {
 
     const struct rn_damage_rect_t next = {(int32_t)x, (int32_t)y, size, size};
     bool moved = next.x != previous.x || next.y != previous.y;
-    bool resized = canvas.width != (uint32_t)width || canvas.height != (uint32_t)height;
+    bool resized =
+        canvas.width != (uint32_t)width || canvas.height != (uint32_t)height;
     if (resized) {
       canvas = (struct rn_box_u32_t){.width = width, .height = height};
       rn_canvas_set_bounds(state, &canvas);
@@ -171,7 +175,8 @@ int main(void) {
       break;
 
     if (report_present_damage && rn_vk_frame_presented_with_damage(state)) {
-      printf("[example]: Vulkan accepted a presentation with damage regions.\n");
+      printf(
+          "[example]: Vulkan accepted a presentation with damage regions.\n");
       report_present_damage = false;
     }
 
@@ -185,7 +190,8 @@ done:
   glfwDestroyWindow(window);
   glfwTerminate();
   if (result != RN_OK)
-    fprintf(stderr, "Vulkan damage demo failed: %s\n", rn_result_to_str(result));
+    fprintf(stderr, "Vulkan damage demo failed: %s\n",
+            rn_result_to_str(result));
 
   return result == RN_OK ? EXIT_SUCCESS : EXIT_FAILURE;
 }

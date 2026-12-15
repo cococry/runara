@@ -431,6 +431,7 @@ static rn_result_t _descriptor_for_draw(struct rn_vk_context  *ctx,
 rn_result_t _compile_shader(struct rn_vk_context *ctx, const char *glsl,
                             VkShaderStageFlagBits stage, uint32_t **spv,
                             size_t *spv_size);
+static bool _spirv_valid(struct rn_vk_spirv_t shader);
 
 static const struct rn_backend_impl_t _rn_vk_dispatch = {
     .begin_frame = _begin_frame,
@@ -454,6 +455,16 @@ static const struct rn_backend_impl_t _rn_vk_dispatch = {
     .destroy_texture = _destroy_texture,
     .set_texture = _set_texture,
 };
+
+static bool _spirv_valid(struct rn_vk_spirv_t shader) {
+  if (!shader.code)
+    return shader.size == 0;
+
+  return shader.size >= 5 * sizeof(uint32_t) &&
+         shader.size % sizeof(uint32_t) == 0 &&
+         (uintptr_t)shader.code % _Alignof(uint32_t) == 0 &&
+         shader.code[0] == UINT32_C(0x07230203);
+}
 
 static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
@@ -2888,7 +2899,7 @@ _create_pipeline_samplers(void                            *backend_ctx,
   VkShaderModule vertex_module = VK_NULL_HANDLE;
   VkShaderModule fragment_module = VK_NULL_HANDLE;
 
-  uint32_t *vertex_spv = (uint32_t *)rn_vk_vertex_spv;
+  const uint32_t *vertex_spv = rn_vk_vertex_spv;
   size_t    vertex_spv_size = rn_vk_vertex_spv_size;
 
   result = _shader_module(ctx, vertex_spv, vertex_spv_size, &vertex_module);
@@ -2896,43 +2907,51 @@ _create_pipeline_samplers(void                            *backend_ctx,
   if (result != RN_OK)
     goto fail;
 
-  uint32_t *frag_spv = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
-                           ? (uint32_t *)rn_vk_atlas_spv
-                           : (uint32_t *)rn_vk_dedicated_spv;
+  const uint32_t *frag_spv = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
+                                 ? rn_vk_atlas_spv
+                                 : rn_vk_dedicated_spv;
   size_t    frag_spv_size = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
                                 ? rn_vk_atlas_spv_size
                                 : rn_vk_dedicated_spv_size;
 
   if (desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED) {
     if (ctx->texture_slots == 4) {
-      frag_spv = (uint32_t *)rn_vk_dedicated4_spv;
+      frag_spv = rn_vk_dedicated4_spv;
       frag_spv_size = rn_vk_dedicated4_spv_size;
     } else if (ctx->texture_slots == 8) {
-      frag_spv = (uint32_t *)rn_vk_dedicated8_spv;
+      frag_spv = rn_vk_dedicated8_spv;
       frag_spv_size = rn_vk_dedicated8_spv_size;
     }
   }
 
-  if (ctx->frag_atlas && desc->shader == RN_PIPELINE_UI_QUAD_ATLAS) {
-    result = _compile_shader(ctx, ctx->frag_atlas, VK_SHADER_STAGE_FRAGMENT_BIT,
-                             &frag_spv, &frag_spv_size);
-
+  const struct rn_vk_dedicated_spirv_t *dedicated =
+      &ctx->config.shader_fragment_dedicated_spirv;
+  struct rn_vk_spirv_t override = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
+                                      ? ctx->config.shader_fragment_atlas_spirv
+                                  : ctx->texture_slots == 4 ? dedicated->slots_4
+                                  : ctx->texture_slots == 8
+                                      ? dedicated->slots_8
+                                      : dedicated->slots_16;
+  const char          *source = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
+                                    ? ctx->frag_atlas
+                                    : ctx->frag_dedicated;
+  uint32_t            *compiled_spv = NULL;
+  if (override.code) {
+    frag_spv = override.code;
+    frag_spv_size = override.size;
+  } else if (source) {
+    result = _compile_shader(ctx, source, VK_SHADER_STAGE_FRAGMENT_BIT,
+                             &compiled_spv, &frag_spv_size);
     if (result != RN_OK) {
+      vkDestroyShaderModule(ctx->device, vertex_module, NULL);
       goto fail;
     }
 
-  } else if (ctx->frag_dedicated &&
-             desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED) {
-    result =
-        _compile_shader(ctx, ctx->frag_dedicated, VK_SHADER_STAGE_FRAGMENT_BIT,
-                        &frag_spv, &frag_spv_size);
-
-    if (result != RN_OK) {
-      goto fail;
-    }
+    frag_spv = compiled_spv;
   }
 
   result = _shader_module(ctx, frag_spv, frag_spv_size, &fragment_module);
+  free(compiled_spv);
 
   if (result != RN_OK) {
     vkDestroyShaderModule(ctx->device, vertex_module, NULL);
@@ -4085,6 +4104,15 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
     return false;
 #endif
 
+  const struct rn_vk_dedicated_spirv_t *dedicated =
+      &options->shader_fragment_dedicated_spirv;
+  if (!_spirv_valid(options->shader_fragment_atlas_spirv) ||
+      !_spirv_valid(dedicated->slots_4) || !_spirv_valid(dedicated->slots_8) ||
+      !_spirv_valid(dedicated->slots_16)) {
+    _VK_ERROR(log, "invalid precompiled SPIR-V fragment shader");
+    return false;
+  }
+
   struct rn_vk_context *ctx = alloc->alloc(sizeof(*ctx), alloc->ctx);
 
   if (!ctx)
@@ -4175,6 +4203,18 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
 
   if (_dmabuf_init(ctx) != RN_OK)
     goto failed;
+
+  const struct rn_vk_spirv_t selected =
+      ctx->texture_slots == 4   ? dedicated->slots_4
+      : ctx->texture_slots == 8 ? dedicated->slots_8
+                                : dedicated->slots_16;
+  if ((dedicated->slots_4.code || dedicated->slots_8.code ||
+       dedicated->slots_16.code) &&
+      !selected.code) {
+    _VK_ERROR(log, "missing precompiled SPIR-V shader for %u texture slots",
+              ctx->texture_slots);
+    goto failed;
+  }
 
   *impl = _rn_vk_dispatch;
   impl->ctx = ctx;

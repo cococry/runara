@@ -232,6 +232,17 @@ rn_result_t rn_text_measure_with_options(
 rn_result_t rn_text_measure(struct rn_text_t *text, const char *value,
                             rn_text_font_handle_t     font,
                             struct rn_text_layout_t **layout);
+/* Measure the exact glyph bitmap bounds of a text at x and y in logical pixels,
+ * including bearings, shaping offsets and device-pixel snapping.
+ * Pass FLT_MAX to width for no wrapping. The returned bounds are in
+ * absolute coordinates, so their origin can differ from x and y.
+ * Text with no visible glyphs returns {x, y, 0, 0}.
+ * The most recent bounds are cached with each preserved layout by position
+ * and device scale. Note that clipping do not affect measurement.
+ */
+rn_result_t rn_text_measure_exact(struct rn_text_t *text, float x, float y,
+                                  const char *value, rn_text_font_handle_t font,
+                                  float width, struct rn_rect_t *bounds);
 /* keep an additional reference to a text layout */
 void rn_text_layout_retain(struct rn_text_layout_t *layout);
 /* release a reference to a text layout. frees it when no references remain */

@@ -86,7 +86,7 @@ int main(void) {
     goto done;
 
   struct rn_damage_target_t *target = NULL;
-  bool egl_presents = false;
+  bool                       egl_presents = false;
 #ifdef RN_EXAMPLE_EGL
   if (glfwGetWindowAttrib(window, GLFW_CONTEXT_CREATION_API) ==
       GLFW_EGL_CONTEXT_API) {

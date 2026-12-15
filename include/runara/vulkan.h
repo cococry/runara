@@ -38,6 +38,25 @@ struct rn_vk_surface_impl_t {
   bool allow_vsync_fallback;
 };
 
+/* Borrowed, native-endian SPIR-V words. size is in bytes, not words.
+ * Zero-initialize to leave an override unset. Code must be uint32_t-aligned,
+ * target Vulkan 1.0, use entry point "main", and match Runara's fixed vertex
+ * interface, descriptors and push constants. Keep code alive until
+ * rn_state_fini(), including any pipelines created after initialization.
+ */
+struct rn_vk_spirv_t {
+  const uint32_t *code;
+  size_t          size;
+};
+
+/* Dedicated shaders have one sampler per texture slot. Compile variants with
+ * RN_TEXTURE_SLOTS=4, 8 and 16. Runara selects one from the device limits.
+ * When any variant is supplied, the selected variant must be present.
+ */
+struct rn_vk_dedicated_spirv_t {
+  struct rn_vk_spirv_t slots_4, slots_8, slots_16;
+};
+
 /* Specifies options for Vulkan initialization */
 struct rn_vk_init_options_t {
   /* Selects managed window presentation or host-owned external images. */
@@ -77,6 +96,14 @@ struct rn_vk_init_options_t {
    * region. texture uploads and acquisitions for the frame can be queued here.
    */
   void (*prepare_frame)(void *user);
+
+  /* Optional precompiled fragment overrides. These take precedence over the
+   * corresponding GLSL source in rn_init_options_t and skip shaderc entirely.
+   * Unset overrides preserve the GLSL/built-in shader behavior. The atlas
+   * variant uses one sampler2DArray. See shaders/ for the fixed interfaces.
+   */
+  struct rn_vk_spirv_t           shader_fragment_atlas_spirv;
+  struct rn_vk_dedicated_spirv_t shader_fragment_dedicated_spirv;
 };
 
 /* Describes all Vulkan native handles managed by Runara */

@@ -22,13 +22,13 @@ struct rn_damage_target_t;
 
 /* the rectangles are in framebuffer pixels with a top-left origin */
 struct rn_damage_rect_t {
-  int32_t x, y;
+  int32_t  x, y;
   uint32_t width, height;
 };
 
 struct rn_damage_t {
   const struct rn_damage_rect_t *rects;
-  size_t count;
+  size_t                         count;
 };
 
 typedef void *(*rn_alloc_fn_t)(size_t size, void *ctx);
@@ -107,8 +107,8 @@ struct rn_init_options_t {
   enum rn_backend_type_t render_backend;
 
   /* Enables optional partial rendering and presentation. If enabled, use
-   * rn_set_frame_damage() to tell runara to only present/redraw in the specified
-   * regions. */
+   * rn_set_frame_damage() to tell runara to only present/redraw in the
+   * specified regions. */
   bool enable_damage;
 
   /* Optional, but needs to be supplied for OpenGL */
@@ -233,7 +233,7 @@ rn_result_t rn_begin(struct rn_state_t *state);
  * redraw, and an empty region means the scene did not change. a new or
  * invalidated output needs a full redraw before it can reuse pixels.
  */
-rn_result_t rn_set_frame_damage(struct rn_state_t *state,
+rn_result_t rn_set_frame_damage(struct rn_state_t        *state,
                                 const struct rn_damage_t *damage);
 /* clears the selected target's history after its contents become unknown */
 void rn_invalidate_damage(struct rn_state_t *state);
@@ -244,21 +244,29 @@ void rn_invalidate_damage(struct rn_state_t *state);
  * callbacks for an egl surface, use this if you don't want to manually do the
  * EGL plumbing.
  */
-rn_result_t rn_damage_target_create(struct rn_state_t *state,
-                                     const struct rn_present_impl_t *present,
-                                     struct rn_damage_target_t **out);
+rn_result_t rn_damage_target_create(struct rn_state_t              *state,
+                                    const struct rn_present_impl_t *present,
+                                    struct rn_damage_target_t     **out);
 /* Selects the damage target for the output between frames, before supplying
  * frame damage. NULL disables tracking and clears the deselected history.
  */
-rn_result_t rn_damage_target_set(struct rn_state_t *state,
-                                  struct rn_damage_target_t *target);
-void rn_damage_target_destroy(struct rn_state_t *state,
-                               struct rn_damage_target_t *target);
-/* Reports whether the last frame was skipped or its swapchain was out of date */
+rn_result_t rn_damage_target_set(struct rn_state_t         *state,
+                                 struct rn_damage_target_t *target);
+void        rn_damage_target_destroy(struct rn_state_t         *state,
+                                     struct rn_damage_target_t *target);
+/* Reports whether the last frame was skipped or its swapchain was out of date
+ */
 bool rn_frame_skipped(const struct rn_state_t *state);
+/* Copies one rectangle at a given index from the regions actually redrawn by
+ * runara. Note that this is different from submitted per-frame damage regions
+ * as it is concered with the buffer repair regions that were redrawn.
+ */
+bool rn_get_frame_damage_rect(const struct rn_state_t *state, size_t index,
+                              struct rn_damage_rect_t *rect);
 /* Tests framebuffer coordinates against the current frame's repair region and
  * check if they are inside */
-bool rn_damage_intersects(const struct rn_state_t *state, struct rn_rect_t rect);
+bool rn_damage_intersects(const struct rn_state_t *state,
+                          struct rn_rect_t         rect);
 
 /* Clear color buffer with a specified color. */
 rn_result_t rn_clear_color(struct rn_state_t *state, struct rn_color_t color);

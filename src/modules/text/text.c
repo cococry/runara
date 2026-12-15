@@ -126,6 +126,9 @@ struct rn_text_preserved_layout_t {
   size_t                          references;
   struct rn_text_layout_metrics_t metrics;
   struct rn_text_preserved_row_t *rows;
+  struct rn_rect_t                exact_bounds;
+  float                           exact_x, exact_y, exact_scale;
+  bool                            exact_valid;
 };
 
 struct rn_text_location_t {
@@ -237,6 +240,15 @@ static rn_result_t      _text_location(struct rn_text_t     *text,
                                        struct rn_state_t    *state,
                                        rn_text_font_handle_t font, uint32_t index,
                                        struct rn_text_location_t *out);
+static struct rn_rect_t
+                   _text_glyph_rect(float scale, float x, float baseline,
+                                    const struct rn_text_shaped_glyph_t *shaped,
+                                    const struct rn_text_glyph_t        *glyph);
+static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
+                                           float                       baseline,
+                                           const struct rn_text_run_t *run,
+                                           struct rn_rect_t           *bounds,
+                                           bool *has_bounds);
 static rn_result_t
 _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
                  float baseline, const struct rn_text_run_t *run, size_t first,
@@ -1654,6 +1666,69 @@ static rn_result_t _text_location(struct rn_text_t     *text,
   return RN_OK;
 }
 
+static struct rn_rect_t
+_text_glyph_rect(float scale, float x, float baseline,
+                 const struct rn_text_shaped_glyph_t *shaped,
+                 const struct rn_text_glyph_t        *glyph) {
+  return (struct rn_rect_t){
+      (roundf((x + shaped->x_off) * scale) + glyph->bearing_x) / scale,
+      (roundf(baseline * scale) - roundf(shaped->y_off * scale) -
+       glyph->bearing_y) /
+          scale,
+      glyph->width / scale,
+      glyph->height / scale,
+  };
+}
+
+static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
+                                           float                       baseline,
+                                           const struct rn_text_run_t *run,
+                                           struct rn_rect_t           *bounds,
+                                           bool *has_bounds) {
+  const struct rn_text_shape_t *shape = run->shape;
+  uint32_t                      size;
+  RN_TEXT_TRY(rn_text_font_requested_size(text->fonts, shape->font, &size));
+  double scaled = round((double)size * text->scale);
+  if (scaled > INT_MAX / 64)
+    return RN_ERROR_OVERFLOW;
+
+  rn_text_font_handle_t raster;
+  RN_TEXT_TRY(rn_text_font_at_size(text->fonts, shape->font,
+                                   (uint32_t)fmax(1, scaled), &raster));
+  for (size_t i = 0; i < shape->count; i++) {
+    const struct rn_text_shaped_glyph_t *shaped = &shape->glyphs[i];
+    const struct rn_text_glyph_t        *glyph;
+    RN_TEXT_TRY(rn_text_font_get_or_load_glyph(text->fonts, raster,
+                                               shaped->glyph_idx, &glyph));
+    if (glyph->width && glyph->height) {
+      struct rn_rect_t rect =
+          _text_glyph_rect(text->scale, x, baseline, shaped, glyph);
+      float right = rect.x + rect.width, bottom = rect.y + rect.height;
+      if (!_text_finite(rect.x) || !_text_finite(rect.y) ||
+          !_text_finite(right) || !_text_finite(bottom))
+        return RN_ERROR_OVERFLOW;
+
+      if (*has_bounds) {
+        right = fmaxf(right, bounds->x + bounds->width);
+        bottom = fmaxf(bottom, bounds->y + bounds->height);
+        rect.x = fminf(rect.x, bounds->x);
+        rect.y = fminf(rect.y, bounds->y);
+        rect.width = right - rect.x;
+        rect.height = bottom - rect.y;
+        if (!_text_finite(rect.width) || !_text_finite(rect.height))
+          return RN_ERROR_OVERFLOW;
+      }
+
+      *bounds = rect;
+      *has_bounds = true;
+    }
+
+    x += shaped->x_adv;
+  }
+
+  return RN_OK;
+}
+
 static rn_result_t
 _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
                  float baseline, const struct rn_text_run_t *run, size_t first,
@@ -1689,14 +1764,8 @@ _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
         _text_location(text, state, raster, shaped->glyph_idx, &location));
     const struct rn_text_glyph_t *glyph = location.glyph;
     if (glyph->width && glyph->height) {
-      struct rn_rect_t rect = {
-          (roundf(glyph_x * text->scale) + glyph->bearing_x) / text->scale,
-          (roundf(baseline * text->scale) -
-           roundf(shaped->y_off * text->scale) - glyph->bearing_y) /
-              text->scale,
-          glyph->width / text->scale,
-          glyph->height / text->scale,
-      };
+      struct rn_rect_t rect =
+          _text_glyph_rect(text->scale, x, baseline, shaped, glyph);
       /* crop UVs with the quad so the high-level renderer can draw clipped text
        */
       float left = fmaxf(rect.x, clip.x), top = fmaxf(rect.y, clip.y);
@@ -1976,6 +2045,52 @@ rn_result_t rn_text_measure(struct rn_text_t *text, const char *value,
                             rn_text_font_handle_t     font,
                             struct rn_text_layout_t **layout) {
   return _text_layout(text, value, font, 0x1.fffffep127f, false, layout);
+}
+
+rn_result_t rn_text_measure_exact(struct rn_text_t *text, float x, float y,
+                                  const char *value, rn_text_font_handle_t font,
+                                  float width, struct rn_rect_t *bounds) {
+  if (!text || !bounds || !_text_finite(x) || !_text_finite(y))
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  struct rn_text_preserved_layout_t *layout;
+  RN_TEXT_TRY(rn_text_preserved_layout(text, value, font, width, &layout));
+  if (layout->exact_valid && layout->exact_x == x && layout->exact_y == y &&
+      layout->exact_scale == text->scale) {
+    *bounds = layout->exact_bounds;
+    rn_text_preserved_layout_release(layout);
+    return RN_OK;
+  }
+
+  struct rn_rect_t measured = {x, y, 0, 0};
+  bool             has_bounds = false;
+  rn_result_t      result = RN_OK;
+  for (size_t i = 0; i < (size_t)arrlen(layout->rows) && result == RN_OK; i++) {
+    const struct rn_text_runs_t *runs = layout->rows[i].runs;
+    float cursor = x, top = y + i * layout->metrics.line_height;
+    for (ptrdiff_t r = 0; r < arrlen(runs->runs); r++) {
+      const struct rn_text_run_t *run = &runs->runs[r];
+      result =
+          _text_measure_run_exact(text, cursor, top + layout->metrics.ascender,
+                                  run, &measured, &has_bounds);
+      if (result != RN_OK)
+        break;
+
+      cursor += run->width;
+    }
+  }
+
+  if (result == RN_OK) {
+    layout->exact_bounds = measured;
+    layout->exact_x = x;
+    layout->exact_y = y;
+    layout->exact_scale = text->scale;
+    layout->exact_valid = true;
+    *bounds = measured;
+  }
+
+  rn_text_preserved_layout_release(layout);
+  return result;
 }
 
 void rn_text_layout_retain(struct rn_text_layout_t *layout) {
