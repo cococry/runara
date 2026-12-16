@@ -1,7 +1,7 @@
 project(
   'runara',
   'c',
-  version: '5.1.0',
+  version: '5.2.0',
   meson_version: '>= 1.2.0',
   default_options: [
     'c_std=c11',

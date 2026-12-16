@@ -69,7 +69,7 @@ struct rn_log_options_t {
    * logfile is true)*/
   bool quiet;
   /* If Runara should log to a logfile (default is at
-   * ~/.local/state/runara/logs/runara-[date-and-time]). If stream is supplied,
+   * ~/.local/state/runara/logs/runara-[date-and-time]). If .log_stream is supplied,
    * Runara logs to the supplied filestream. */
   bool logfile;
   /* The file stream Runara logs to; Optional.
