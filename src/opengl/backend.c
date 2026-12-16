@@ -112,8 +112,12 @@ struct rn_gl_context {
   const char *frag_atlas;
 };
 
+#ifdef RN_GL_NO_ERROR_CHECKS
+#define _gl_check(log, operation) RN_OK
+#else
 static const char *_gl_error_name(GLenum error);
 static rn_result_t _gl_check(const struct rn_log_t *log, const char *operation);
+#endif
 static bool        _handle_count_fits(size_t count);
 static bool        _gl_size_fits(size_t size);
 static struct rn_gl_buffer   *_buffer(struct rn_gl_context *ctx,
@@ -321,6 +325,7 @@ static const char *_frag_single_texture =
 
 static bool glad_loaded = false;
 
+#ifndef RN_GL_NO_ERROR_CHECKS
 static const char *_gl_error_name(GLenum error) {
 
   switch (error) {
@@ -354,6 +359,7 @@ static rn_result_t _gl_check(const struct rn_log_t *log,
 
   return result;
 }
+#endif
 
 static bool _handle_count_fits(size_t count) { return count < UINT32_MAX; }
 
@@ -670,7 +676,7 @@ static rn_result_t _create_buffer(void                          *backend_ctx,
 
   if (!gl_id) {
     _RN_GL_LOG_ERROR(ctx->log, "glGenBuffers failed");
-    _gl_check(ctx->log, __func__);
+    (void)_gl_check(ctx->log, __func__);
     return RN_ERROR_BACKEND;
   }
 
@@ -763,7 +769,7 @@ static GLuint _compile_shader(struct rn_gl_context *ctx, GLenum shader_type,
   if (!shader) {
     _RN_GL_LOG_ERROR(ctx->log, "glCreateShader failed (%s)",
                      shader_type == GL_VERTEX_SHADER ? "vertex" : "fragment");
-    _gl_check(ctx->log, __func__);
+    (void)_gl_check(ctx->log, __func__);
     return 0;
   }
 
@@ -813,7 +819,7 @@ _create_shader_program(struct rn_gl_context     *ctx,
 
   if (!program) {
     _RN_GL_LOG_ERROR(ctx->log, "glCreateProgram failed");
-    _gl_check(ctx->log, __func__);
+    (void)_gl_check(ctx->log, __func__);
     glDeleteShader(vertex_shader);
     glDeleteShader(fragment_shader);
     return 0;
@@ -1279,7 +1285,7 @@ static rn_result_t _create_texture_internal(void *backend_ctx, GLenum target,
 
   if (!gl_id) {
     _RN_GL_LOG_ERROR(ctx->log, "glGenTextures failed");
-    _gl_check(ctx->log, __func__);
+    (void)_gl_check(ctx->log, __func__);
     return RN_ERROR_BACKEND;
   }
 
@@ -1527,7 +1533,7 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
 
   if (!ctx->vertex_array) {
     _RN_GL_LOG_ERROR(log, "glGenVertexArrays failed");
-    _gl_check(log, __func__);
+    (void)_gl_check(log, __func__);
     alloc->free(ctx, alloc->ctx);
     return false;
   }

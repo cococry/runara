@@ -1,7 +1,7 @@
 project(
   'runara',
   'c',
-  version: '5.2.0',
+  version: '5.3.0',
   meson_version: '>= 1.2.0',
   default_options: [
     'c_std=c11',
@@ -83,6 +83,9 @@ if build_opengl
   runara_cflags += [
     '-DRN_HAS_OPENGL=1',
   ]
+  if get_option('buildtype') == 'release'
+    runara_cflags += ['-DRN_GL_NO_ERROR_CHECKS']
+  endif
 endif
 
 if build_vulkan
