@@ -78,11 +78,16 @@ if get_option('glfw-examples') and build_opengl and 'text' in runara_modules
 endif
 
 foreach name : example_sources
-  deps = [runara_dep]
+  deps = [runara_dep, dep_m]
   c_args = []
 
   if name.endswith('-x11')
     deps += [dep_x11]
+    if name == 'image-gl-x11'
+      deps += dep_gl
+    else
+      deps += dep_vulkan
+    endif
   elif name.endswith('-sdl')
     deps += [dep_sdl2]
   else 

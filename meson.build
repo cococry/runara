@@ -4,6 +4,7 @@ project(
   version: '5.3.0',
   meson_version: '>= 1.2.0',
   default_options: [
+    'default_library=shared',
     'c_std=c11',
     'warning_level=3',
     'werror=false',
@@ -40,8 +41,8 @@ runara_deps = [
 
 runara_modules = get_option('modules')
 runara_module_headers = []
-runara_module_requires = []
 runara_module_libraries = []
+runara_public_deps = []
 
 foreach module : runara_modules
   subdir('src/modules/' + module)
@@ -116,12 +117,13 @@ if build_vulkan
 
   runara_includes += [include_directories('vendor/vma/include')]
   runara_deps += [dep_vulkan, shaderc_dep]
+  runara_public_deps += dep_vulkan.partial_dependency(compile_args: true, includes: true)
   runara_cflags += ['-DRN_HAS_VULKAN=1']
 endif
 
 runara_cflags += get_option('c_args')
 
-runara_lib = static_library(
+runara_lib = library(
   'runara',
   sources: runara_sources,
   link_whole: runara_module_libraries,
@@ -133,10 +135,8 @@ runara_lib = static_library(
 
 runara_dep = declare_dependency(
   link_with: runara_lib,
-  include_directories: runara_includes,
-  dependencies: runara_deps + [runara_profiler.partial_dependency(
-    link_args: true, links: true,
-  )],
+  include_directories: runara_inc,
+  dependencies: runara_public_deps,
 )
 
 install_headers(
@@ -159,7 +159,6 @@ runara_pc.generate(
   version: meson.project_version(),
   libraries: runara_lib,
   subdirs: ['.', 'runara'],
-  requires_private: runara_module_requires,
 )
 
 if get_option('examples')

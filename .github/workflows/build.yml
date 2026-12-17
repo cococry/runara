@@ -45,9 +45,17 @@ jobs:
       - name: Build library and examples
         run: meson compile -C build
 
-      - name: Verify pkg-config installation
+      - name: Verify installed library links with GLFW
         run: |
-          meson install -C build --destdir "$RUNNER_TEMP/runara-install"
-          test -f "$RUNNER_TEMP/runara-install/usr/local/lib/x86_64-linux-gnu/pkgconfig/runara.pc" || \
-          find "$RUNNER_TEMP/runara-install" -name 'runara.pc' -print
+          stage="$RUNNER_TEMP/runara-install"
+          meson install -C build --destdir "$stage"
+          pc_file=$(find "$stage" -name runara.pc -print -quit)
+          test -n "$pc_file"
+          export PKG_CONFIG_PATH="$(dirname "$pc_file")"
+          libdir="$stage$(pkg-config --variable=libdir runara)"
+          includedir="$stage$(pkg-config --variable=includedir runara)"
+          for backend in gl vk; do
+            gcc -o "$RUNNER_TEMP/runara-rect-$backend" "examples/rect-$backend.c" \
+              -I"$includedir" -L"$libdir" -lglfw -lrunara
+          done
 

@@ -119,7 +119,7 @@ meson, ninja, gcc, pkg-config
 Depending on the rendering backends you want, you will also need:
 
 - **OpenGL:** OpenGL development libraries: `libgl-dev`
-- **Vulkan:** Vulkan development libraries, GLSL, Python: `libvulkan-dev`, `glslang-tools`, `python3`
+- **Vulkan:** `g++`, `libvulkan-dev`, `libshaderc-dev`, `glslang-tools`, `python3`
 - **Examples:** GLFW3, X11 & SDL development libraries: `libglfw3-dev`, `libx11-dev`, `libsdl2-dev`
 
 > [!NOTE]
@@ -184,7 +184,12 @@ After building Runara, install the library, headers and pkg-config file with:
 sudo meson install -C build
 ```
 
-You can then link Runara in your own projects using `pkg-config`.
+Runara links its backend dependencies when it builds. Any shared libraries it
+uses must be available at runtime. Use `pkg-config --cflags --libs runara` to
+get Runara's include and library flags for a custom installation path.
+
+To build a static Runara archive, configure with `-Ddefault_library=static` and
+use `pkg-config --static --cflags --libs runara` to get its dependency flags.
 
 ## Documentation
 

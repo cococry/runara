@@ -31,7 +31,7 @@ runara_module_libraries += static_library(
   include_directories: [runara_inc, include_directories('../../..')],
   dependencies: runara_deps + text_deps,
   c_args: ['-fno-fast-math'],
+  pic: true,
 )
 runara_deps += text_deps
 runara_module_headers += files('../../../include/runara/text.h')
-runara_module_requires += ['freetype2', 'harfbuzz', 'icu-uc', 'icu-i18n']
