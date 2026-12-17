@@ -184,9 +184,8 @@ After building Runara, install the library, headers and pkg-config file with:
 sudo meson install -C build
 ```
 
-Runara links its backend dependencies when it builds. Any shared libraries it
-uses must be available at runtime. Use `pkg-config --cflags --libs runara` to
-get Runara's include and library flags for a custom installation path.
+Runara links its own backend dependencies. Thus, you can simply add `-lrunara` to your application
+to use the library after a successful installation.
 
 To build a static Runara archive, configure with `-Ddefault_library=static` and
 use `pkg-config --static --cflags --libs runara` to get its dependency flags.

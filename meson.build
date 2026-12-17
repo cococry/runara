@@ -133,6 +133,15 @@ runara_lib = library(
   install: true,
 )
 
+if host_machine.system() == 'linux' and not meson.is_cross_build() and get_option('default_library') != 'static'
+  meson.add_install_script(
+    'sh',
+    files('scripts/update-ldcache.sh'),
+    install_tag: 'runtime',
+    skip_if_destdir: true,
+  )
+endif
+
 runara_dep = declare_dependency(
   link_with: runara_lib,
   include_directories: runara_inc,
