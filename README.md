@@ -11,7 +11,6 @@ Runara also implements a sophisticated **2D text engine** that supports layoutin
 ligatures via text shaping, **multi-level caching** & more. The text engine is an optional module that can be enabled if needed.  
 
 ---
-<br>
 
 ## Features
 - **Vulkan & OpenGL** backend support 
