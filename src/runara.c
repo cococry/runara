@@ -218,7 +218,7 @@ void rn_state_fini(struct rn_state_t *state) {
   RN_PROFILE_SCOPE();
 
   if (!state) {
-    RN_ERROR_HEADLESS("Trying to destroy NULL Runara state");
+    RN_ERROR_HEADLESS("Trying to destroy NULL Runara state (tf?)");
     return;
   }
 

@@ -2500,6 +2500,22 @@ rn_text_render_preserved(struct rn_text_t *text, struct rn_state_t *state,
   return RN_OK;
 }
 
+rn_result_t rn_text_render_preformatted(struct rn_text_t *text,
+                                        struct rn_state_t *state,
+                                        float x, float y, const char *value,
+                                        rn_text_font_handle_t font,
+                                        float width) {
+  if (!_text_finite(x) || !_text_finite(y))
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  RN_TEXT_TRY(_text_render_state(text, state));
+  struct rn_text_preserved_layout_t *layout;
+  RN_TEXT_TRY(rn_text_preserved_layout(text, value, font, width, &layout));
+  rn_result_t result = rn_text_render_preserved(text, state, x, y, layout);
+  rn_text_preserved_layout_release(layout);
+  return result;
+}
+
 rn_result_t rn_text_render_preserved_selection(
     struct rn_text_t *text, struct rn_state_t *state, float x, float y,
     const struct rn_text_preserved_layout_t *layout, rn_text_font_handle_t font,

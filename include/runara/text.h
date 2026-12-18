@@ -352,6 +352,15 @@ rn_result_t
 rn_text_render_preserved(struct rn_text_t *text, struct rn_state_t *state,
                          float x, float y,
                          const struct rn_text_preserved_layout_t *layout);
+/* lay out and render text at x and y within the given logical width while
+ * preserving indentation, blank lines, explicit line breaks and tabs (like HTML's white-space: pre).
+ * the layout is cached and managed internally. call between rn_begin and
+ * rn_end */
+rn_result_t rn_text_render_preformatted(struct rn_text_t *text,
+                                        struct rn_state_t *state,
+                                        float x, float y, const char *value,
+                                        rn_text_font_handle_t font,
+                                        float width);
 /* render the selection from start up to, but not including, end in a
  * preserved layout at x and y. start and end are original text byte offsets.
  * call between rn_begin and rn_end */
