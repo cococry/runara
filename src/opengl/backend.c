@@ -90,6 +90,7 @@ struct rn_gl_binding {
 struct rn_gl_context {
   struct rn_damage_state_t *damage;
   bool                      damage_active;
+  bool                      blend_enabled;
   GLuint                    vertex_array;
   bool                      state_preserved, vao_bound, viewport_valid;
   bool                      cache_buffer_writes;
@@ -445,6 +446,7 @@ static void _damage_scissor(const struct rn_damage_box_t *box,
 
 static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x,
                           uint32_t y, uint32_t width, uint32_t height) {
+  damage->replay_scissors = false;
   rn_damage_prepare(damage, width, height, false);
   struct rn_damage_target_t *target = damage->frame_target;
   if (x || y) {
@@ -472,6 +474,12 @@ static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x,
   glDisable(GL_SCISSOR_TEST);
   if (!damage->partial)
     return;
+
+  if (damage->scissor && repair->count > 1 &&
+      repair->count <= RN_STENCIL_DAMAGE_THRESHOLD) {
+    damage->replay_scissors = true;
+    return;
+  }
 
   if (repair->count > 1) {
     GLint framebuffer, type = GL_NONE;
@@ -527,8 +535,9 @@ static void _clear_damage(const struct rn_damage_state_t *damage) {
 static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
   struct rn_damage_target_t *target = damage->frame_target;
   if (damage->partial) {
+    RN_PROFILE_SCOPE_NAMED("Runara GL: damage cleanup");
     glDisable(GL_SCISSOR_TEST);
-    if (damage->repair.count > 1) {
+    if (damage->repair.count > 1 && !damage->replay_scissors) {
       glDisable(GL_STENCIL_TEST);
       glStencilMask(~0u);
       glClearStencil(0);
@@ -537,6 +546,7 @@ static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
 
   rn_result_t result = RN_OK;
   if (valid && target->present.present) {
+    RN_PROFILE_SCOPE_NAMED("Runara GL: present");
     uint32_t width = target->width, height = target->height;
     if (rn_damage_region_is_full(&damage->scene, width, height)) {
       result =
@@ -556,10 +566,13 @@ static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
     }
   }
 
-  if (valid && result == RN_OK)
-    rn_damage_history_save(&target->history, &damage->scene, 0);
-  else
-    target->history.count = 0;
+  {
+    RN_PROFILE_SCOPE_NAMED("Runara GL: update damage history");
+    if (valid && result == RN_OK)
+      rn_damage_history_save(&target->history, &damage->scene, 0);
+    else
+      target->history.count = 0;
+  }
 
   return result;
 }
@@ -1034,7 +1047,8 @@ static rn_result_t _set_pipeline(void                *backend_ctx,
   else
     glDisable(GL_DEPTH_TEST);
 
-  if (gpu_pipeline->blend == RN_BLEND_OPAQUE)
+  ctx->blend_enabled = gpu_pipeline->blend != RN_BLEND_OPAQUE;
+  if (!ctx->blend_enabled)
     glDisable(GL_BLEND);
 
   else {
@@ -1243,10 +1257,35 @@ _draw_indexed_instanced(void                                     *backend_ctx,
   }
 
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer->gl_id);
-  glDrawElementsInstancedBaseVertex(
-      GL_TRIANGLES, (GLsizei)draw->index_count, GL_UNSIGNED_INT,
-      (const void *)(uintptr_t)((size_t)draw->index_offset * 4u),
-      (GLsizei)draw->instance_count, (GLint)draw->vertex_offset);
+  bool blend = !draw->opaque && gpu_pipeline->blend != RN_BLEND_OPAQUE;
+  if (ctx->blend_enabled != blend) {
+    if (blend)
+      glEnable(GL_BLEND);
+    else
+      glDisable(GL_BLEND);
+
+    ctx->blend_enabled = blend;
+  }
+
+  const struct rn_damage_state_t *damage = ctx->damage;
+  bool replay = ctx->damage_active && damage->replay_scissors;
+  unsigned count = replay ? damage->repair.count : 1;
+  if (replay)
+    glEnable(GL_SCISSOR_TEST);
+
+  for (unsigned i = 0; i < count; i++) {
+    if (replay)
+      _damage_scissor(&damage->repair.boxes[i], damage->frame_target->height);
+
+    glDrawElementsInstancedBaseVertex(
+        GL_TRIANGLES, (GLsizei)draw->index_count, GL_UNSIGNED_INT,
+        (const void *)(uintptr_t)((size_t)draw->index_offset * 4u),
+        (GLsizei)draw->instance_count, (GLint)draw->vertex_offset);
+  }
+
+  if (replay)
+    glDisable(GL_SCISSOR_TEST);
+
   return _gl_check(ctx->log, __func__);
 }
 

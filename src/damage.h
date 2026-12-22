@@ -35,6 +35,7 @@ struct rn_damage_state_t {
   struct rn_damage_target_t *targets, *selected, *frame_target;
   struct rn_damage_t         input;
   struct rn_damage_region_t  scene, repair;
+  bool                       scissor, replay_scissors;
   bool                       input_set, skipped, partial, presented_with_damage;
 };
 

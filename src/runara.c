@@ -172,7 +172,9 @@ struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
       return NULL;
     }
 
-    *state->damage = (struct rn_damage_state_t){0};
+    *state->damage = (struct rn_damage_state_t){
+        .scissor = !options->stencil_only_damage,
+    };
   }
 
   if (!rn_backend_implement(&state->backend, options->render_backend,

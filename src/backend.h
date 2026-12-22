@@ -132,6 +132,7 @@ struct rn_pipeline_desc_t {
 };
 
 struct rn_draw_indexed_instanced_t {
+  bool     opaque;
   uint32_t index_count;
   uint32_t index_offset;
   int32_t  vertex_offset;

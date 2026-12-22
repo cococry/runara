@@ -1,3 +1,5 @@
+#include "src/profiling.h"
+
 #ifdef _WIN32
 #include <windows.h>
 #define RN_EGL_CALL WINAPI
@@ -72,9 +74,11 @@ static rn_result_t _present(void *user, uint32_t width, uint32_t height,
                             const struct rn_damage_t *damage) {
   (void)width;
   const struct rn_egl_target_t *egl = user;
-  if (!egl->swap_damage || !damage)
+  if (!egl->swap_damage || !damage) {
+    RN_PROFILE_SCOPE_NAMED("Runara EGL: eglSwapBuffers");
     return egl->swap_buffers(egl->display, egl->surface) ? RN_OK
                                                          : RN_ERROR_BACKEND;
+  }
 
   int32_t rects[RN_DAMAGE_RECTS * 4];
   for (size_t i = 0; i < damage->count; i++) {
@@ -85,6 +89,7 @@ static rn_result_t _present(void *user, uint32_t width, uint32_t height,
     rects[i * 4 + 3] = (int32_t)rect->height;
   }
 
+  RN_PROFILE_SCOPE_NAMED("Runara EGL: eglSwapBuffersWithDamage");
   return egl->swap_damage(egl->display, egl->surface, rects,
                           (int32_t)damage->count)
              ? RN_OK

@@ -45,7 +45,8 @@
 static rn_result_t _submit_instance(struct rn_state_t               *state,
                                     const struct rn_quad_instance_t *instance,
                                     rn_pipeline_handle_t             pipeline,
-                                    rn_texture_handle_t              texture);
+                                    rn_texture_handle_t              texture,
+                                    bool                             opaque);
 static rn_result_t _configure_draw(struct rn_state_t   *state,
                                    rn_pipeline_handle_t pipeline);
 static bool _valid_pixels(uint32_t width, uint32_t height, size_t byte_count);
@@ -89,7 +90,8 @@ static const struct rn_vertex_buffer_layout_t _layouts[] = {
 static rn_result_t _submit_instance(struct rn_state_t               *state,
                                     const struct rn_quad_instance_t *instance,
                                     rn_pipeline_handle_t             pipeline,
-                                    rn_texture_handle_t              texture) {
+                                    rn_texture_handle_t              texture,
+                                    bool                             opaque) {
   RN_PROFILE_SCOPE();
   struct rn_renderer_t *renderer = &state->renderer;
 
@@ -112,7 +114,7 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
     struct rn_draw_batch_t *last =
         &renderer->batches[renderer->batch_count - 1];
 
-    if (last->pipeline == pipeline) {
+    if (last->pipeline == pipeline && last->opaque == opaque) {
       /* merge batches by pipeline */
 
       if ((pipeline == renderer->atlas_pipeline ||
@@ -157,6 +159,7 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
     *batch = (struct rn_draw_batch_t){
         .pipeline = pipeline,
         .first_instance = renderer->instance_count,
+        .opaque = opaque,
     };
 
     if ((pipeline == renderer->dedicated_pipeline ||
@@ -651,7 +654,7 @@ rn_result_t rn_draw_rect(struct rn_state_t *state, struct rn_rect_t rect,
   };
 
   return _submit_instance(state, &instance, renderer->atlas_pipeline,
-                          renderer->atlas_texture);
+                          renderer->atlas_texture, false);
 }
 
 rn_result_t rn_draw_texture(struct rn_state_t       *state,
@@ -694,7 +697,9 @@ rn_result_t rn_draw_texture(struct rn_state_t       *state,
                    ? renderer->atlas_premultiplied_pipeline
                    : renderer->dedicated_premultiplied_pipeline;
 
-  return _submit_instance(state, &instance, pipeline, image->texture);
+  bool opaque = state->backend_type == RN_RENDER_BACKEND_OPENGL &&
+                image->opaque && tint.a == 1.0f;
+  return _submit_instance(state, &instance, pipeline, image->texture, opaque);
 }
 
 rn_result_t rn_end(struct rn_state_t *state) {
@@ -718,6 +723,7 @@ rn_result_t rn_end(struct rn_state_t *state) {
   rn_result_t result = RN_OK;
 
   if (renderer->instance_count) {
+    RN_PROFILE_SCOPE_NAMED("Runara: submit draws");
     result = backend->write_buffer(
         backend->ctx, renderer->instance_buffer, 1, 0, renderer->instances,
         sizeof(*renderer->instances) * renderer->instance_count);
@@ -757,6 +763,7 @@ rn_result_t rn_end(struct rn_state_t *state) {
 
       const struct rn_draw_indexed_instanced_t draw = {
           .index_count = 6,
+          .opaque = batch->opaque,
           .index_offset = 0,
           .vertex_offset = 0,
           .instance_count = batch->instance_count,

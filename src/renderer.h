@@ -47,6 +47,7 @@ struct rn_quad_instance_t {
 };
 
 struct rn_draw_batch_t {
+  bool                 opaque;
   rn_pipeline_handle_t pipeline;
   rn_texture_handle_t  textures[RN_RENDERER_MAX_TEXTURE_SLOTS];
   uint32_t             texture_count;

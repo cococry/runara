@@ -20,6 +20,10 @@ struct rn_box_u32_t {
 struct rn_state_t;
 struct rn_damage_target_t;
 
+/*Above this count, runara uses stencil masks for damage regions when a stencil
+ * attachment is available. */
+#define RN_STENCIL_DAMAGE_THRESHOLD 8u
+
 /* the rectangles are in framebuffer pixels with a top-left origin */
 struct rn_damage_rect_t {
   int32_t  x, y;
@@ -106,7 +110,7 @@ struct rn_init_options_t {
   /* The render backend to use for this Runara state */
   enum rn_backend_type_t render_backend;
 
-  /* Enables optional partial rendering and presentation. If enabled, use
+  /* Optional. Enables partial rendering and presentation. If enabled, use
    * rn_set_frame_damage() to tell runara to only present/redraw in the
    * specified regions. */
   bool enable_damage;
@@ -130,6 +134,19 @@ struct rn_init_options_t {
    * with the internal vertex shader, as it is fix.
    * */
   const char *shader_fragment_atlas_src;
+
+  /* Optional. By default, runara uses scissoring instead of stencil masks for
+   * damage if the number of per-frame damage regions is between 2 and
+   * RN_STENCIL_DAMAGE_THRESHOLD. Setting this to true will use stencil masks
+   * for every number of damage regions except n=1.
+   *
+   * Note that this by default, this will issue one draw call per
+   * batch **per damage region** (given the number of damge
+   * regions is no more than RN_STENCIL_DAMAGE_THRESHOLD). Profiling has
+   * consistently shown 20-30% better GPU times when this was enabled.
+   *
+   * If you want to minimize draw calls, enable this. */
+  bool stencil_only_damage;
 };
 
 struct rn_rect_t {
@@ -169,6 +186,10 @@ struct rn_image_t {
   bool swap_uv_axes;
   /* use premultiplied alpha blending for this image */
   bool premultiplied;
+  /* Used to skip blending when the sampled region is fully opaque. Specify this
+   * for GPU time performance improvements if you already know the texture is going
+   * to be opaque. */
+  bool opaque;
 };
 
 typedef enum rn_result_t {
