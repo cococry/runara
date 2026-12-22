@@ -697,8 +697,7 @@ rn_result_t rn_draw_texture(struct rn_state_t       *state,
                    ? renderer->atlas_premultiplied_pipeline
                    : renderer->dedicated_premultiplied_pipeline;
 
-  bool opaque = state->backend_type == RN_RENDER_BACKEND_OPENGL &&
-                image->opaque && tint.a == 1.0f;
+  bool opaque = image->opaque && tint.a == 1.0f;
   return _submit_instance(state, &instance, pipeline, image->texture, opaque);
 }
 

@@ -122,8 +122,7 @@ struct rn_vk_descriptor_cache {
 };
 
 struct rn_vk_pipeline {
-  VkPipeline                       pipeline;
-  VkPipeline                       stencil_pipeline;
+  VkPipeline                       variants[2][2]; /* stencil, opaque */
   VkPipelineLayout                 layout;
   VkDescriptorSetLayout            set_layout;
   struct rn_vk_descriptor_cache    descriptors[RN_VK_FRAMES_IN_FLIGHT];
@@ -1413,7 +1412,9 @@ static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
   RN_PROFILE_SCOPE();
   VkRect2D     area = {{0, 0}, extent};
   VkRenderPass pass = ctx->render_pass;
-  ctx->stencil_active = ctx->damage.rects && ctx->damage.count > 1;
+  bool disjoint = ctx->damage.rects && ctx->damage.count > 1;
+  ctx->stencil_active = disjoint && (!ctx->damage_state->scissor ||
+                                     ctx->damage.count > RN_STENCIL_DAMAGE_THRESHOLD);
   if (ctx->damage.rects) {
     pass = ctx->load_pass;
     if (ctx->damage.count) {
@@ -2276,6 +2277,7 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     ctx->extent_width = width;
     ctx->extent_height = height;
     ctx->pipeline = RN_INVALID_HANDLE;
+    ctx->bound_pipeline = VK_NULL_HANDLE;
     ctx->index_buffer = RN_INVALID_HANDLE;
 
     for (uint32_t i = 0; i < RN_VK_MAX_BINDINGS; ++i)
@@ -3001,7 +3003,7 @@ _create_pipeline_samplers(void                            *backend_ctx,
       .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
   };
 
-  const VkPipelineColorBlendAttachmentState attachment = {
+  VkPipelineColorBlendAttachmentState attachment = {
       .blendEnable = desc->blend == RN_BLEND_OPAQUE ? VK_FALSE : VK_TRUE,
       .srcColorBlendFactor = desc->blend == RN_BLEND_PREMULTIPLIED_ALPHA
                                  ? VK_BLEND_FACTOR_ONE
@@ -3054,28 +3056,38 @@ _create_pipeline_samplers(void                            *backend_ctx,
       .subpass = 0,
   };
 
-  VkResult status = vkCreateGraphicsPipelines(
-      ctx->device, VK_NULL_HANDLE, 1, &create_info, NULL, &pipeline.pipeline);
-  if (status == VK_SUCCESS && ctx->stencil_pass) {
-    const VkStencilOpState test = {
-        .failOp = VK_STENCIL_OP_KEEP,
-        .passOp = VK_STENCIL_OP_KEEP,
-        .depthFailOp = VK_STENCIL_OP_KEEP,
-        .compareOp = VK_COMPARE_OP_EQUAL,
-        .compareMask = 1,
-        .reference = 1,
-    };
-    const VkPipelineDepthStencilStateCreateInfo mask = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-        .stencilTestEnable = VK_TRUE,
-        .front = test,
-        .back = test,
-    };
-    create_info.renderPass = ctx->stencil_pass;
-    create_info.pDepthStencilState = &mask;
-    status =
-        vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1, &create_info,
-                                  NULL, &pipeline.stencil_pipeline);
+  const VkStencilOpState test = {
+      .failOp = VK_STENCIL_OP_KEEP,
+      .passOp = VK_STENCIL_OP_KEEP,
+      .depthFailOp = VK_STENCIL_OP_KEEP,
+      .compareOp = VK_COMPARE_OP_EQUAL,
+      .compareMask = 1,
+      .reference = 1,
+  };
+  const VkPipelineDepthStencilStateCreateInfo mask = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+      .stencilTestEnable = VK_TRUE,
+      .front = test,
+      .back = test,
+  };
+
+  VkResult status = VK_SUCCESS;
+  unsigned pass_count = ctx->stencil_pass ? 2 : 1;
+  unsigned blend_count = desc->blend == RN_BLEND_OPAQUE ? 1 : 2;
+  for (unsigned stencil = 0; stencil < pass_count; stencil++) {
+    create_info.renderPass = stencil ? ctx->stencil_pass : ctx->render_pass;
+    create_info.pDepthStencilState = stencil ? &mask : &depth;
+
+    for (unsigned opaque = 0; opaque < blend_count; opaque++) {
+      attachment.blendEnable = !opaque && desc->blend != RN_BLEND_OPAQUE;
+      status = vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1, &create_info,
+                                         NULL, &pipeline.variants[stencil][opaque]);
+      if (status != VK_SUCCESS)
+        break;
+    }
+
+    if (status != VK_SUCCESS)
+      break;
   }
 
   vkDestroyShaderModule(ctx->device, fragment_module, NULL);
@@ -3113,11 +3125,9 @@ _create_pipeline_samplers(void                            *backend_ctx,
 
 fail:
 
-  if (pipeline.stencil_pipeline)
-    vkDestroyPipeline(ctx->device, pipeline.stencil_pipeline, NULL);
-
-  if (pipeline.pipeline)
-    vkDestroyPipeline(ctx->device, pipeline.pipeline, NULL);
+  for (unsigned stencil = 0; stencil < 2; stencil++)
+    for (unsigned opaque = 0; opaque < 2; opaque++)
+      vkDestroyPipeline(ctx->device, pipeline.variants[stencil][opaque], NULL);
 
   if (pipeline.layout)
     vkDestroyPipelineLayout(ctx->device, pipeline.layout, NULL);
@@ -3238,8 +3248,10 @@ static void _destroy_pipeline(void *backend_ctx, rn_pipeline_handle_t handle) {
     }
   }
 
-  vkDestroyPipeline(ctx->device, pipeline->stencil_pipeline, NULL);
-  vkDestroyPipeline(ctx->device, pipeline->pipeline, NULL);
+  for (unsigned stencil = 0; stencil < 2; stencil++)
+    for (unsigned opaque = 0; opaque < 2; opaque++)
+      vkDestroyPipeline(ctx->device, pipeline->variants[stencil][opaque], NULL);
+
   vkDestroyPipelineLayout(ctx->device, pipeline->layout, NULL);
   vkDestroyDescriptorSetLayout(ctx->device, pipeline->set_layout, NULL);
   pipeline->alive = false;
@@ -3261,12 +3273,7 @@ static rn_result_t _set_pipeline(void                *backend_ctx,
   if (!pipeline)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  VkPipeline variant =
-      ctx->stencil_active ? pipeline->stencil_pipeline : pipeline->pipeline;
-  vkCmdBindPipeline(ctx->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    variant);
   ctx->pipeline = handle;
-  ctx->bound_pipeline = variant;
   return RN_OK;
 }
 
@@ -3560,8 +3567,8 @@ _draw_indexed_instanced(void                                     *backend_ctx,
   if (result != RN_OK)
     return result;
 
-  VkPipeline variant =
-      ctx->stencil_active ? pipeline->stencil_pipeline : pipeline->pipeline;
+  bool opaque = draw->opaque && pipeline->source.blend != RN_BLEND_OPAQUE;
+  VkPipeline variant = pipeline->variants[ctx->stencil_active][opaque];
   if (ctx->bound_pipeline != variant) {
     vkCmdBindPipeline(ctx->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       variant);
@@ -3589,10 +3596,16 @@ _draw_indexed_instanced(void                                     *backend_ctx,
   vkCmdBindDescriptorSets(ctx->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           pipeline->layout, 0, 1, &set, 0, NULL);
 
-  /* draw call */
-  vkCmdDrawIndexed(ctx->command_buffer, draw->index_count, draw->instance_count,
-                   draw->index_offset, draw->vertex_offset,
-                   draw->instance_offset);
+  bool replay = ctx->damage.rects && ctx->damage.count > 1 && !ctx->stencil_active;
+  uint32_t count = replay ? ctx->damage.count : 1;
+  for (uint32_t i = 0; i < count; i++) {
+    if (replay)
+      vkCmdSetScissor(ctx->command_buffer, 0, 1, &ctx->repair_rects[i].rect);
+    /* draw call */
+    vkCmdDrawIndexed(ctx->command_buffer, draw->index_count, draw->instance_count,
+                     draw->index_offset, draw->vertex_offset, draw->instance_offset);
+  }
+
   return RN_OK;
 }
 
@@ -4412,6 +4425,7 @@ rn_result_t rn_vk_image_upload_shm(struct rn_state_t             *state,
                                  .width = desc->width,
                                  .height = desc->height,
                                  .uv = {0, 0, 1, 1},
+                                 .opaque = desc->opaque,
                                  .premultiplied = true};
   }
 
@@ -4952,6 +4966,7 @@ static rn_result_t _wrap_vk_image(struct rn_vk_context *ctx, VkImage image,
 
   *out_image = (struct rn_image_t){
       .storage = RN_IMAGE_DEDICATED,
+      .opaque = opaque,
       .texture = handle,
       .width = width,
       .height = height,
