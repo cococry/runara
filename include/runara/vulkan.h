@@ -7,9 +7,9 @@
 #include <vulkan/vulkan.h>
 
 enum rn_vk_target_mode_t {
-  /* Managed: Runara creates a WSI surface, swapchain and presents each frame */
+  /* Managed: Runara creates a WSI surface, swapchain and presents each frame. */
   RN_VK_TARGET_MANAGED = 0,
-  /* External: the host owns images and Runara records and submits rendering */
+  /* External: the host owns images and Runara records and submits rendering. */
   RN_VK_TARGET_EXTERNAL
 };
 
@@ -34,7 +34,7 @@ struct rn_vk_surface_impl_t {
    * unsupported. False preserves the default FIFO presentation mode.
    */
   bool disable_vsync;
-  /* fall back to fifo when immediate presentation is unavailable */
+  /* Fall back to FIFO when immediate presentation is unavailable. */
   bool allow_vsync_fallback;
 };
 
@@ -57,7 +57,7 @@ struct rn_vk_dedicated_spirv_t {
   struct rn_vk_spirv_t slots_4, slots_8, slots_16;
 };
 
-/* Specifies options for Vulkan initialization */
+/* Specifies options for Vulkan initialization. */
 struct rn_vk_init_options_t {
   /* Selects managed window presentation or host-owned external images. */
   enum rn_vk_target_mode_t mode;
@@ -74,7 +74,7 @@ struct rn_vk_init_options_t {
   bool (*accept_device)(void *user, VkInstance instance,
                         VkPhysicalDevice physical_device);
 
-  /* Optional additional device extensions provided by the user */
+  /* Optional additional device extensions provided by the user. */
   const char *const *device_extensions;
   uint32_t           device_extension_count;
 
@@ -84,7 +84,7 @@ struct rn_vk_init_options_t {
    */
   VkFormat external_format;
 
-  /* Enable optional Linux DMA-BUF imports if supported by device */
+  /* Enable optional Linux DMA-BUF imports if supported by the device. */
   bool enable_dmabuf_import;
 
   /* Enable sync-file export for external rendering.
@@ -92,8 +92,8 @@ struct rn_vk_init_options_t {
    * We reject this option in managed mode. */
   bool enable_render_fence_export;
 
-  /* optional callback after selecting the image and computing its repair
-   * region. texture uploads and acquisitions for the frame can be queued here.
+  /* Optional callback after selecting the image and computing its repair
+   * region. Texture uploads and acquisitions for the frame can be queued here.
    */
   void (*prepare_frame)(void *user);
 
@@ -106,7 +106,7 @@ struct rn_vk_init_options_t {
   struct rn_vk_dedicated_spirv_t shader_fragment_dedicated_spirv;
 };
 
-/* Describes all Vulkan native handles managed by Runara */
+/* Describes all Vulkan native handles managed by Runara. */
 struct rn_vk_native_handles_t {
   VkInstance       instance;
   VkPhysicalDevice physical_device;
@@ -115,13 +115,13 @@ struct rn_vk_native_handles_t {
   uint32_t         graphics_queue_family;
 };
 
-/* Borrow a host created VkImage
+/* Borrow a host-created VkImage.
  * The image and its VkDeviceMemory remain owned by the host.
  * Runara owns only its image view and framebuffer.
  *
  * Images must have VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT and be compatible
  * with the selected format. The host must not destroy an image while it is
- * registered. The host must ensure any external uses finished before
+ * registered. The host must ensure any external uses have finished before
  * selecting it for another frame.
  */
 struct rn_vk_external_target_desc_t {
@@ -163,36 +163,36 @@ rn_result_t
 rn_vk_surface_destroy(struct rn_state_t              *state,
                       struct rn_vk_managed_surface_t *managed_surface);
 
-/* Reports whether managed vulkan presentation can include damage regions
+/* Reports whether managed Vulkan presentation can include damage regions
  * when damage tracking is enabled.
  */
 bool rn_vk_incremental_present_enabled(struct rn_state_t *state);
 
-/* Reports after rn_end whether vulkan accepted a presentation with damage
+/* Reports after rn_end whether Vulkan accepted a presentation with damage
  * regions for that frame. Note that the presentation engine can ignore these
  * hints.
  */
 bool rn_vk_frame_presented_with_damage(struct rn_state_t *state);
 
-/* Returns all Vulkan native handles managed by Runara */
+/* Returns all Vulkan native handles managed by Runara. */
 rn_result_t
 rn_vk_get_native_handles(struct rn_state_t             *state,
                          struct rn_vk_native_handles_t *out_handles);
 
 /* Registers an external render target for Runara. Vulkan must have been
- * initialized with .mode = RN_VK_TARGET_EXTERNAL for this.*/
+ * initialized with .mode = RN_VK_TARGET_EXTERNAL for this. */
 rn_result_t
 rn_vk_target_register(struct rn_state_t                         *state,
                       const struct rn_vk_external_target_desc_t *desc,
                       rn_vk_target_handle_t                     *out_target);
 
 /* Sets the current external Vulkan render target. Vulkan must have been
- * initialized with .mode = RN_VK_TARGET_EXTERNAL for this.*/
+ * initialized with .mode = RN_VK_TARGET_EXTERNAL for this. */
 rn_result_t rn_vk_target_set(struct rn_state_t    *state,
                              rn_vk_target_handle_t target);
 
 /* Unregisters an external render target for Runara. Vulkan must have been
- * initialized with .mode = RN_VK_TARGET_EXTERNAL for this.*/
+ * initialized with .mode = RN_VK_TARGET_EXTERNAL for this. */
 rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
                                     rn_vk_target_handle_t target);
 
@@ -201,7 +201,7 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
 rn_result_t rn_vk_wait_for_render(struct rn_state_t *state);
 
 /* Get an exported completion fence of the latest successful rn_end() without
- * waiting. External mode and enable_render_fence_export at initialization is
+ * waiting. External mode and enable_render_fence_export at initialization are
  * required for this to work. The caller owns the returned sync-file fd and must
  * close it. -1 on RN_OK means rendering has already completed. */
 rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
@@ -209,7 +209,7 @@ rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
 
 /* Nonblocking rendering completion query, called between frames. Submission
  * IDs start at 1; 0 means no submissions. Every ID <= last_completed has
- * finished GPU execution */
+ * finished GPU execution. */
 rn_result_t rn_vk_submission_status(struct rn_state_t *state,
                                     uint64_t          *o_last_submitted,
                                     uint64_t          *o_last_completed);
@@ -257,7 +257,7 @@ struct rn_vk_dmabuf_desc_t {
   uint64_t                    modifier;
   uint32_t                    plane_count;
   struct rn_vk_dmabuf_plane_t planes[RN_VK_DMABUF_MAX_PLANES];
-  /* borrowed sync-file fd, or -1 to wait on implicit dma-buf fences */
+  /* Borrowed sync-file fd, or -1 to wait on implicit DMA-BUF fences. */
   int                          acquire_fence_fd;
   bool                         premultiplied;
   enum rn_vk_ycbcr_model_t     ycbcr_model;
@@ -273,7 +273,7 @@ rn_result_t rn_vk_dmabuf_formats(struct rn_state_t                   *state,
 
 /* Import a DMABUF image (call this only before rn_begin), borrowing all input
  * fds. Initialize image to zero for a new import, or pass an existing imported
- * image to acquire it for another frame without reallocating its gpu storage.
+ * image to acquire it for another frame without reallocating its GPU storage.
  */
 rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_vk_dmabuf_desc_t *desc,
@@ -286,8 +286,8 @@ rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t       *state,
                                        int acquire_fence_fd);
 
 /* Native-endian ARGB8888/XRGB8888 SHM data. The caller retains data ownership.
- * damaged pixels are copied into frame-owned staging memory in
- * rn_vk_image_upload_shm()
+ * Damaged pixels are copied into frame-owned staging memory in
+ * rn_vk_image_upload_shm().
  */
 struct rn_vk_shm_desc_t {
   uint32_t    width, height, stride;
@@ -297,7 +297,7 @@ struct rn_vk_shm_desc_t {
 };
 
 /* Create a dedicated SHM image (if the image param is zero inited), or update
- * its damaged regions. NULL regions uploads the whole image. A new image
+ * its damaged regions. NULL regions upload the whole image. A new image
  * requires a full upload. Call before rn_begin(); copies and rendering share
  * one submission. Staging storage is recycled only after that submission
  * finishes. Format, opacity and dimensions must remain unchanged for an
