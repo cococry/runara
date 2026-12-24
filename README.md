@@ -20,7 +20,8 @@ ligatures via text shaping, **multi-level caching** & more. The text engine is a
 - **Highly embeddable**; does not force any display platform  
 - Ability to supply [custom shaders](https://github.com/cococry/runara/blob/master/examples/custom-shader-gl.c)
 - Sophisticated but optional [text subsystem](https://github.com/cococry/runara/tree/master/src/modules/text)
-- Opt-in [partial/damage-driven rendering](https://github.com/cococry/runara/blob/master/examples/damage-gl.c) & presentation that is display platform agnostic 
+- Opt-in [partial/damage-driven rendering](https://github.com/cococry/runara/blob/master/examples/damage-gl.c) & presentation that is display platform agnostic
+- [Documentation](https://www.librunara.dev/docs/)
 
 ## Example using GLFW & OpenGL
 
