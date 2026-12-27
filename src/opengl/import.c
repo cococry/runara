@@ -254,12 +254,34 @@ static rn_result_t _import_dmabuf(const struct rn_gl_importer      *renderer,
 }
 
 static rn_result_t _upload_shm(const struct rn_gl_shm_desc_t *info,
-                               const void *pixels, bool update) {
+                               const struct rn_box_u32_t *regions,
+                               size_t region_count, bool update) {
   uint32_t stride = info->stride;
   if ((uint64_t)info->width * 4 > stride ||
       (uint64_t)(info->height - 1) * stride + (uint64_t)info->width * 4 >
           info->size)
     return RN_ERROR_INVALID_ARGUMENT;
+
+  const struct rn_box_u32_t full = {0, 0, info->width, info->height};
+  if (!regions) {
+    regions = &full;
+    region_count = 1;
+  }
+  if (!update && (region_count != 1 || regions[0].x || regions[0].y ||
+                  regions[0].width != info->width ||
+                  regions[0].height != info->height))
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  /* Validate all damage before changing any pixels. */
+  for (size_t i = 0; i < region_count; i++) {
+    const struct rn_box_u32_t *box = &regions[i];
+    if (!box->width || !box->height || box->x >= info->width ||
+        box->y >= info->height || box->width > info->width - box->x ||
+        box->height > info->height - box->y)
+      return RN_ERROR_INVALID_ARGUMENT;
+  }
+  if (!region_count)
+    return RN_OK;
 
   /* SHM pointers are client memory even when the host has a PBO bound. */
   GLint pbo, alignment, row_length, skip_rows, skip_pixels, swap_bytes;
@@ -283,11 +305,16 @@ static rn_result_t _upload_shm(const struct rn_gl_shm_desc_t *info,
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
   }
   /* GL row lengths are in pixels. Odd byte strides require separate rows. */
-  uint32_t step = stride % 4 ? 1 : info->height;
-  for (uint32_t y = 0; y < info->height; y += step)
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, info->width, step, GL_BGRA,
-                    GL_UNSIGNED_INT_8_8_8_8_REV,
-                    (const uint8_t *)pixels + (size_t)y * stride);
+  for (size_t i = 0; i < region_count; i++) {
+    const struct rn_box_u32_t *box = &regions[i];
+    uint32_t step = stride % 4 ? 1 : box->height;
+    for (uint32_t y = box->y; y < box->y + box->height; y += step) {
+      const uint8_t *pixels = (const uint8_t *)info->data +
+                              (size_t)y * stride + (size_t)box->x * 4;
+      glTexSubImage2D(GL_TEXTURE_2D, 0, box->x, y, box->width, step, GL_BGRA,
+                      GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
+    }
+  }
 
   glPixelStorei(GL_UNPACK_SWAP_BYTES, swap_bytes);
   glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_pixels);
@@ -301,6 +328,8 @@ static rn_result_t _upload_shm(const struct rn_gl_shm_desc_t *info,
 static rn_result_t _import(struct rn_state_t                *state,
                            const struct rn_gl_dmabuf_desc_t *dma,
                            const struct rn_gl_shm_desc_t    *shm,
+                           const struct rn_box_u32_t        *regions,
+                           size_t                            region_count,
                            struct rn_image_t                *image) {
   if (!state || !image)
     return RN_ERROR_INVALID_ARGUMENT;
@@ -333,7 +362,7 @@ static rn_result_t _import(struct rn_state_t                *state,
 
   glBindTexture(GL_TEXTURE_2D, texture);
   result = dma ? _import_dmabuf(state->gl_importer, dma)
-               : _upload_shm(shm, shm->data, update);
+               : _upload_shm(shm, regions, region_count, update);
   if (result == RN_OK && !update) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -361,13 +390,17 @@ static rn_result_t _import(struct rn_state_t                *state,
 rn_result_t rn_gl_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_gl_dmabuf_desc_t *desc,
                                     struct rn_image_t                *image) {
-  return desc ? _import(state, desc, NULL, image) : RN_ERROR_INVALID_ARGUMENT;
+  return desc ? _import(state, desc, NULL, NULL, 0, image)
+              : RN_ERROR_INVALID_ARGUMENT;
 }
 
 rn_result_t rn_gl_image_upload_shm(struct rn_state_t             *state,
                                    const struct rn_gl_shm_desc_t *desc,
+                                   const struct rn_box_u32_t     *regions,
+                                   size_t                         region_count,
                                    struct rn_image_t             *image) {
-  return desc ? _import(state, NULL, desc, image) : RN_ERROR_INVALID_ARGUMENT;
+  return desc ? _import(state, NULL, desc, regions, region_count, image)
+              : RN_ERROR_INVALID_ARGUMENT;
 }
 
 static int _release_fence(const struct rn_gl_importer *renderer) {

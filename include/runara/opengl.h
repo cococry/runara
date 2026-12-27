@@ -46,10 +46,14 @@ rn_result_t rn_gl_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_gl_dmabuf_desc_t *desc,
                                     struct rn_image_t                *image);
 
-/* Upload native-endian ARGB8888 or opaque XRGB8888 pixels. Reuse an existing
- * SHM image of the same size and opacity to update its contents. */
+/* Upload native-endian ARGB8888 or opaque XRGB8888 pixels. Pass NULL regions
+ * for a full upload. A zero-initialized image requires a full upload.
+ * For an existing SHM image of the same size and opacity, pass damage in
+ * buffer pixels. A non-NULL array with zero regions leaves the image intact. */
 rn_result_t rn_gl_image_upload_shm(struct rn_state_t             *state,
                                    const struct rn_gl_shm_desc_t *desc,
+                                   const struct rn_box_u32_t     *regions,
+                                   size_t                         region_count,
                                    struct rn_image_t             *image);
 
 /* Borrow the native texture name until rn_texture_release(). */
