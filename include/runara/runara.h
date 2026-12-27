@@ -319,7 +319,8 @@ struct rn_import_options_t {
 
 /* Create a state for image imports only, without drawing or presentation.
  * Use rn_texture_release() for images and rn_state_fini() for the state.
- * Keep the native handles valid until teardown. Returns NULL on failure.
+ * Keep any native handles you pass to the external options valid until
+ * teardown. Returns NULL on failure.
  */
 struct rn_state_t *
 rn_state_init_for_importing(const struct rn_import_options_t *options);

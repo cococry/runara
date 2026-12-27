@@ -115,10 +115,11 @@ struct rn_vk_native_handles_t {
   uint32_t         graphics_queue_family;
 };
 
-/* Borrow an existing device and graphics queue. Enable DMA-BUF only when
- * the device was created with Runara's external memory, DRM modifier,
- * foreign queue and sync-file semaphore extensions. Set the YCbCr flags
- * only for features enabled on that device. */
+/* Borrow an existing device and graphics queue. When enable_dmabuf_import is
+ * true, runara expects that the device you pass was created with external
+ * memory, DRM modifier, foreign queue and sync-file semaphore extensions.
+ * The YCbCr flags also expect the respecitve features to be enabled on that
+ * device. */
 struct rn_vk_import_options_t {
   struct rn_vk_native_handles_t handles;
   bool                          enable_dmabuf_import;
