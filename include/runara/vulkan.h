@@ -87,9 +87,8 @@ struct rn_vk_init_options_t {
   /* Enable optional Linux DMA-BUF imports if supported by the device. */
   bool enable_dmabuf_import;
 
-  /* Enable sync-file export for external rendering.
-   * Initialization fails if the device cannot export sync-file semaphores.
-   * We reject this option in managed mode. */
+  /* Enable sync-file export for managed or external rendering.
+   * Initialization fails if the device cannot export sync-file semaphores. */
   bool enable_render_fence_export;
 
   /* Optional callback after selecting the image and computing its repair
@@ -238,9 +237,9 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
 rn_result_t rn_vk_wait_for_render(struct rn_state_t *state);
 
 /* Get an exported completion fence of the latest successful rn_end() without
- * waiting. External mode and enable_render_fence_export at initialization are
- * required for this to work. The caller owns the returned sync-file fd and must
- * close it. -1 on RN_OK means rendering has already completed. */
+ * waiting. Enable render fence export at initialization. The caller owns
+ * the returned sync-file fd and must close it. -1 on RN_OK means rendering
+ * has already completed. */
 rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
                                       int               *out_sync_file_fd);
 

@@ -49,6 +49,7 @@ bool rn_gl_import_backend(struct rn_state_t                   *state,
                           const struct rn_gl_import_options_t *options);
 bool rn_gl_init_import_backend(struct rn_state_t *state, rn_gl_load_proc load);
 bool rn_gl_is_shm(struct rn_state_t *state, const struct rn_image_t *image);
+bool rn_gl_is_dmabuf(struct rn_state_t *state, const struct rn_image_t *image);
 void rn_gl_adopt_texture(struct rn_state_t       *state,
                          const struct rn_image_t *image, bool shm);
 #endif

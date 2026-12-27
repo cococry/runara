@@ -394,6 +394,18 @@ rn_result_t rn_gl_image_from_dmabuf(struct rn_state_t                *state,
               : RN_ERROR_INVALID_ARGUMENT;
 }
 
+rn_result_t rn_gl_image_acquire_dmabuf(struct rn_state_t       *state,
+                                       const struct rn_image_t *image,
+                                       int acquire_fence_fd) {
+  if (!state || !image || acquire_fence_fd < -1)
+    return RN_ERROR_INVALID_ARGUMENT;
+  if (state->renderer.frame_active || !rn_gl_import_context_current(state))
+    return RN_ERROR_BAD_STATE;
+  if (!rn_gl_is_dmabuf(state, image))
+    return RN_ERROR_INVALID_ARGUMENT;
+  return _wait(state->gl_importer, acquire_fence_fd);
+}
+
 rn_result_t rn_gl_image_upload_shm(struct rn_state_t             *state,
                                    const struct rn_gl_shm_desc_t *desc,
                                    const struct rn_box_u32_t     *regions,

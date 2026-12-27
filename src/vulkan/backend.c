@@ -2406,12 +2406,13 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
   if (result != RN_OK)
     return result;
 
-  VkSemaphore render_done = VK_NULL_HANDLE;
-
+  /* Presentation and sync-file export consume separate binary signals. */
+  VkSemaphore signals[2];
+  uint32_t signal_count = 0;
   if (ctx->mode == RN_VK_TARGET_MANAGED)
-    render_done = surface->swap_images[surface->image_index].render_done;
-  else
-    render_done = frame->render_done;
+    signals[signal_count++] = surface->swap_images[surface->image_index].render_done;
+  if (frame->render_done)
+    signals[signal_count++] = frame->render_done;
 
   if (frame->uploads_pending) {
     _end_atlas_upload(frame);
@@ -2435,8 +2436,8 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
       .pWaitDstStageMask = frame->wait_stages,
       .commandBufferCount = 1,
       .pCommandBuffers = &frame->command,
-      .signalSemaphoreCount = render_done ? 1u : 0u,
-      .pSignalSemaphores = render_done ? &render_done : NULL,
+      .signalSemaphoreCount = signal_count,
+      .pSignalSemaphores = signal_count ? signals : NULL,
   };
 
   /* copies can run before presentation and client acquire fences are ready */
@@ -2514,7 +2515,7 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
       .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
       .pNext = damage.rectangleCount ? &regions : NULL,
       .waitSemaphoreCount = 1,
-      .pWaitSemaphores = &render_done,
+      .pWaitSemaphores = signals,
       .swapchainCount = 1,
       .pSwapchains = &surface->swapchain,
       .pImageIndices = &surface->image_index,
@@ -4121,8 +4122,6 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
   if (!impl || !alloc || !alloc->alloc || !alloc->realloc || !alloc->free ||
       !options ||
       (options->mode != RN_VK_TARGET_MANAGED &&
-       options->mode != RN_VK_TARGET_EXTERNAL) ||
-      (options->enable_render_fence_export &&
        options->mode != RN_VK_TARGET_EXTERNAL))
     return false;
 
@@ -4979,8 +4978,7 @@ rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
   if (!ctx)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  if (ctx->mode != RN_VK_TARGET_EXTERNAL ||
-      !ctx->config.enable_render_fence_export || ctx->frame_active ||
+  if (!ctx->config.enable_render_fence_export || ctx->frame_active ||
       ctx->fatal || !ctx->frame_submitted)
     return RN_ERROR_BAD_STATE;
 

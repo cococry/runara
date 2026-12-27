@@ -46,6 +46,12 @@ rn_result_t rn_gl_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_gl_dmabuf_desc_t *desc,
                                     struct rn_image_t                *image);
 
+/* Wait for the next use of an imported DMA-BUF without recreating its texture.
+ * The fence is borrowed. Pass -1 for implicit synchronization. */
+rn_result_t rn_gl_image_acquire_dmabuf(struct rn_state_t       *state,
+                                       const struct rn_image_t *image,
+                                       int acquire_fence_fd);
+
 /* Upload native-endian ARGB8888 or opaque XRGB8888 pixels. Pass NULL regions
  * for a full upload. A zero-initialized image requires a full upload.
  * For an existing SHM image of the same size and opacity, pass damage in

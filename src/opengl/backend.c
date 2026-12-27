@@ -1833,3 +1833,10 @@ bool rn_gl_is_shm(struct rn_state_t *state, const struct rn_image_t *image) {
     return false;
   return _texture(state->backend.ctx, image->texture)->shm;
 }
+
+bool rn_gl_is_dmabuf(struct rn_state_t *state, const struct rn_image_t *image) {
+  if (!rn_gl_image_texture(state, image))
+    return false;
+  const struct rn_gl_texture *texture = _texture(state->backend.ctx, image->texture);
+  return texture->imported && !texture->shm;
+}
