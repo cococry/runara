@@ -21,7 +21,7 @@
  * SOFTWARE.
  */
 
-#include "runara/runara.h"
+#include "runara/opengl.h"
 #include "src/backend.h"
 #include "src/log.h"
 #include <glad/glad.h>
@@ -66,7 +66,7 @@ struct rn_gl_texture {
   GLenum   target;
   uint32_t width, height, layers;
   bool     alive;
-  bool     borrowed;
+  bool     borrowed, imported, shm;
 };
 
 struct rn_gl_pipeline {
@@ -1449,9 +1449,9 @@ static rn_result_t _write_texture(void *backend_ctx,
 
   struct rn_gl_texture *texture = _texture(ctx, write->texture);
 
-  if (!texture || texture->borrowed || texture->target != GL_TEXTURE_2D ||
-      !write->width || !write->height || write->layer ||
-      write->x > texture->width || write->y > texture->height ||
+  if (!texture || texture->borrowed || texture->imported ||
+      texture->target != GL_TEXTURE_2D || !write->width || !write->height ||
+      write->layer || write->x > texture->width || write->y > texture->height ||
       write->width > texture->width - write->x ||
       write->height > texture->height - write->y ||
       (uint64_t)write->width * write->height > SIZE_MAX / 4u ||
@@ -1510,13 +1510,11 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
   return _gl_check(ctx->log, __func__);
 }
 
-bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
-                             const struct rn_allocator_t *alloc,
-                             const struct rn_log_t       *log,
-                             const void                  *backend_info,
-                             struct rn_damage_state_t    *damage,
-                             const char                  *frag_dedicated,
-                             const char                  *frag_atlas) {
+static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
+                          const struct rn_allocator_t *alloc,
+                          const struct rn_log_t *log, const void *backend_info,
+                          struct rn_damage_state_t *damage,
+                          const char *frag_dedicated, const char *frag_atlas) {
 
   if (!impl || !alloc || !alloc->alloc || !alloc->realloc || !alloc->free)
     return false;
@@ -1566,6 +1564,14 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
   ctx->damage = damage;
   ctx->cache_buffer_writes = !getenv("RN_GL_FORCE_BUFFER_UPLOAD");
 
+  ctx->alloc = alloc;
+  ctx->log = log;
+  if (imports_only) {
+    *impl = _rn_gl_dispatch;
+    impl->ctx = ctx;
+    return true;
+  }
+
   _RN_GL_LOG_TRACE(log, "creating backend vertex array");
 
   glGenVertexArrays(1, &ctx->vertex_array);
@@ -1592,9 +1598,6 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
 
   glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &ctx->max_texture_units);
 
-  ctx->alloc = alloc;
-  ctx->log = log;
-
   GLint viewport[4] = {0};
 
   glGetIntegerv(GL_VIEWPORT, viewport);
@@ -1616,6 +1619,22 @@ bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
                    (unsigned int)ctx->vertex_array);
 
   return true;
+}
+
+bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
+                             const struct rn_allocator_t *alloc,
+                             const struct rn_log_t       *log,
+                             const void                  *backend_info,
+                             struct rn_damage_state_t    *damage,
+                             const char                  *frag_dedicated,
+                             const char                  *frag_atlas) {
+  return _init_backend(false, impl, alloc, log, backend_info, damage,
+                       frag_dedicated, frag_atlas);
+}
+
+bool rn_gl_init_import_backend(struct rn_state_t *state, rn_gl_load_proc load) {
+  return _init_backend(true, &state->backend, &state->allocator, &state->log,
+                       &load, NULL, NULL, NULL);
 }
 
 void rn_gl_backend_fini(struct rn_backend_impl_t    *backend,
@@ -1664,7 +1683,8 @@ void rn_gl_backend_fini(struct rn_backend_impl_t    *backend,
   _RN_GL_LOG_TRACE(ctx->log, "destroying backend vertex array (VAO=%u)",
                    (unsigned int)ctx->vertex_array);
 
-  glDeleteVertexArrays(1, &ctx->vertex_array);
+  if (ctx->vertex_array)
+    glDeleteVertexArrays(1, &ctx->vertex_array);
 
   _RN_GL_LOG_TRACE(ctx->log, "releasing OpenGL backend CPU resources");
 
@@ -1725,16 +1745,18 @@ rn_result_t rn_image_from_gl_texture(struct rn_state_t *state, uint32_t texture,
   if (actual_width != (GLint)width || actual_height != (GLint)height)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  /* allocate one slot in the texture resource table (no gpu texture
-   * allocation)*/
-  rn_result_t result = _ensure_textures(ctx);
+  /* Recycle released slots for streams of short-lived imported buffers. */
+  rn_texture_handle_t handle = 0;
+  while (handle < ctx->texture_count && ctx->textures[handle].alive)
+    handle++;
+  if (handle == ctx->texture_count) {
+    rn_result_t result = _ensure_textures(ctx);
+    if (result != RN_OK)
+      return result;
+    ctx->texture_count++;
+  }
 
-  if (result != RN_OK)
-    return result;
-
-  rn_texture_handle_t handle = (rn_texture_handle_t)ctx->texture_count;
-
-  ctx->textures[ctx->texture_count++] = (struct rn_gl_texture){
+  ctx->textures[handle] = (struct rn_gl_texture){
       .gl_id = (GLuint)texture,
       .target = GL_TEXTURE_2D,
       .width = width,
@@ -1787,4 +1809,27 @@ rn_result_t rn_gl_set_state_preserved(struct rn_state_t *state,
   for (unsigned i = 0; i < RN_GL_MAX_BINDINGS; i++)
     ctx->bindings[i].handle = RN_INVALID_HANDLE;
   return RN_OK;
+}
+
+uint32_t rn_gl_image_texture(const struct rn_state_t *state,
+                             const struct rn_image_t *image) {
+  if (!state || !image || state->backend.create_texture != _create_texture ||
+      image->storage != RN_IMAGE_DEDICATED)
+    return 0;
+  struct rn_gl_texture *texture = _texture(state->backend.ctx, image->texture);
+  return texture ? texture->gl_id : 0;
+}
+
+void rn_gl_adopt_texture(struct rn_state_t       *state,
+                         const struct rn_image_t *image, bool shm) {
+  struct rn_gl_texture *texture = _texture(state->backend.ctx, image->texture);
+  texture->borrowed = false;
+  texture->imported = true;
+  texture->shm = shm;
+}
+
+bool rn_gl_is_shm(struct rn_state_t *state, const struct rn_image_t *image) {
+  if (!rn_gl_image_texture(state, image))
+    return false;
+  return _texture(state->backend.ctx, image->texture)->shm;
 }

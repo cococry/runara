@@ -128,14 +128,8 @@ const char *rn_result_to_str(rn_result_t result) {
   }
 }
 
-struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
-  RN_PROFILE_SCOPE();
-
-  if (!options) {
-    RN_ERROR_HEADLESS("NULL rn_init_options_t supplied, cannot initialize");
-    return NULL;
-  }
-
+static struct rn_state_t *
+_allocate_state(const struct rn_init_options_t *options) {
   struct rn_allocator_t allocator = options->allocator;
 
   if (!allocator.alloc && !allocator.realloc && !allocator.free) {
@@ -163,6 +157,58 @@ struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
 
   _log_init(state, &options->log);
   RN_TRACE(state->log, "Log initialized");
+
+  return state;
+}
+
+bool rn_state_frame_active(const struct rn_state_t *state) {
+  return state && state->renderer.frame_active;
+}
+
+enum rn_backend_type_t rn_state_get_backend(const struct rn_state_t *state) {
+  return state->backend_type;
+}
+
+struct rn_state_t *
+rn_state_init_for_importing(const struct rn_import_options_t *options) {
+  if (!options || !!options->opengl == !!options->vulkan)
+    return NULL;
+
+  struct rn_state_t *state = _allocate_state(&(struct rn_init_options_t){0});
+  if (!state)
+    return NULL;
+
+#ifdef RN_HAS_EGL_IMPORT
+  if (options->opengl) {
+    state->backend_type = RN_RENDER_BACKEND_OPENGL;
+    state->backend_init = rn_gl_import_backend(state, options->opengl);
+  }
+#endif
+#ifdef RN_HAS_VULKAN
+  if (options->vulkan) {
+    state->backend_type = RN_RENDER_BACKEND_VULKAN;
+    state->backend_init = rn_vk_import_backend(state, options->vulkan);
+  }
+#endif
+  if (!state->backend_init) {
+    rn_state_fini(state);
+    return NULL;
+  }
+  return state;
+}
+
+struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
+  RN_PROFILE_SCOPE();
+
+  if (!options) {
+    RN_ERROR_HEADLESS("NULL rn_init_options_t supplied, cannot initialize");
+    return NULL;
+  }
+
+  struct rn_state_t *state = _allocate_state(options);
+  if (!state)
+    return NULL;
+  struct rn_allocator_t allocator = state->allocator;
 
   if (options->enable_damage) {
     state->damage = allocator.alloc(sizeof(*state->damage), allocator.ctx);
@@ -234,6 +280,8 @@ void rn_state_fini(struct rn_state_t *state) {
   if (state->backend_init)
     rn_backend_fini(&state->backend, state->backend_type, &state->allocator);
 
+  if (state->gl_importer)
+    state->allocator.free(state->gl_importer, state->allocator.ctx);
   rn_damage_state_fini(state);
   if (state->owns_log_stream)
     fclose(state->log.stream);

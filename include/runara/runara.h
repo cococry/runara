@@ -308,6 +308,28 @@ rn_result_t rn_draw_texture(struct rn_state_t       *state,
 /* End drawing with Runara. */
 rn_result_t rn_end(struct rn_state_t *state);
 
+struct rn_gl_import_options_t;
+struct rn_vk_import_options_t;
+
+/* Supply exactly one backend. The native handles remain owned by the caller. */
+struct rn_import_options_t {
+  const struct rn_gl_import_options_t *opengl;
+  const struct rn_vk_import_options_t *vulkan;
+};
+
+/* Create a state for image imports only, without drawing or presentation.
+ * Use rn_texture_release() for images and rn_state_fini() for the state.
+ * Keep the native handles valid until teardown. Returns NULL on failure.
+ */
+struct rn_state_t *
+rn_state_init_for_importing(const struct rn_import_options_t *options);
+
+/* Return whether a drawing frame or external Vulkan access is active. */
+bool rn_state_frame_active(const struct rn_state_t *state);
+
+/* Return the backend of an initialized state. */
+enum rn_backend_type_t rn_state_get_backend(const struct rn_state_t *state);
+
 /* Init Runara state. */
 struct rn_state_t *rn_state_init(const struct rn_init_options_t *options);
 

@@ -83,6 +83,7 @@ struct rn_vk_conversion {
 
 struct rn_vk_texture {
   VkImage                    image;
+  VkFormat                   format;
   VkImageView                view;
   VkSampler                  sampler;
   struct rn_vk_conversion   *conversion;
@@ -258,6 +259,7 @@ struct rn_vk_context {
   VmaAllocation                               staging_allocation;
   void                                       *staging_map;
   size_t                                      staging_capacity;
+  bool                                        imports_only;
   bool                                        dmabuf_enabled;
   bool                                        ycbcr_enabled;
   bool                                        ycbcr_444_enabled;
@@ -3885,6 +3887,7 @@ static rn_result_t _create_texture_internal(struct rn_vk_context *ctx,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
 
+  texture.format = image_info.format;
   const VmaAllocationCreateInfo allocation_info = {
       .usage = VMA_MEMORY_USAGE_GPU_ONLY};
 
@@ -4075,7 +4078,18 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
     if (_flush_frame_uploads(ctx) != RN_OK)
       return;
 
-    vkDeviceWaitIdle(ctx->device);
+    if (ctx->imports_only) {
+      if (ctx->submitted > ctx->completed) {
+        uint32_t last = (ctx->frame_index + RN_VK_FRAMES_IN_FLIGHT - 1) %
+                        RN_VK_FRAMES_IN_FLIGHT;
+        if (vkWaitForFences(ctx->device, 1, &ctx->frames[last].fence, VK_TRUE,
+                            UINT64_MAX) != VK_SUCCESS)
+          return;
+        ctx->completed = ctx->submitted;
+      }
+    } else {
+      vkDeviceWaitIdle(ctx->device);
+    }
   }
 
   if (!texture->conversion)
@@ -4278,6 +4292,52 @@ failed:
   return false;
 }
 
+bool rn_vk_import_backend(struct rn_state_t                   *state,
+                          const struct rn_vk_import_options_t *options) {
+  const struct rn_vk_native_handles_t *handles = &options->handles;
+  if (!handles->instance || !handles->physical_device || !handles->device ||
+      !handles->graphics_queue ||
+      handles->graphics_queue_family == VK_QUEUE_FAMILY_IGNORED)
+    return false;
+
+  struct rn_allocator_t *alloc = &state->allocator;
+  struct rn_vk_context  *ctx = alloc->alloc(sizeof(*ctx), alloc->ctx);
+  if (!ctx)
+    return false;
+
+  memset(ctx, 0, sizeof(*ctx));
+  ctx->alloc = alloc;
+  ctx->log = &state->log;
+  ctx->imports_only = true;
+  ctx->mode = RN_VK_TARGET_EXTERNAL;
+  ctx->active_target = RN_VK_INVALID_TARGET;
+  ctx->instance = handles->instance;
+  ctx->physical_device = handles->physical_device;
+  ctx->device = handles->device;
+  ctx->queue = handles->graphics_queue;
+  ctx->queue_family = handles->graphics_queue_family;
+  ctx->dmabuf_enabled = options->enable_dmabuf_import;
+  ctx->ycbcr_enabled = options->sampler_ycbcr_conversion;
+  ctx->ycbcr_444_enabled = options->ycbcr_2plane_444;
+  vkGetPhysicalDeviceProperties(ctx->physical_device, &ctx->properties);
+
+  state->backend = _rn_vk_dispatch;
+  state->backend.ctx = ctx;
+  const VmaAllocatorCreateInfo vma_info = {
+      .physicalDevice = ctx->physical_device,
+      .device = ctx->device,
+      .instance = ctx->instance,
+      .vulkanApiVersion = VK_API_VERSION_1_0,
+  };
+  if (vmaCreateAllocator(&vma_info, &ctx->vma) != VK_SUCCESS ||
+      _create_frame_commands(ctx) != RN_OK || _dmabuf_init(ctx) != RN_OK ||
+      (options->enable_dmabuf_import && !ctx->dmabuf_enabled)) {
+    rn_vk_backend_fini(&state->backend, alloc);
+    return false;
+  }
+  return true;
+}
+
 void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
                         const struct rn_allocator_t *alloc) {
   RN_PROFILE_SCOPE();
@@ -4289,8 +4349,12 @@ void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
   if (!ctx)
     return;
 
-  if (ctx->device)
+  if (ctx->imports_only) {
+    if (ctx->frame_active || ctx->submitted > ctx->completed)
+      vkQueueWaitIdle(ctx->queue);
+  } else if (ctx->device) {
     _result(ctx, vkDeviceWaitIdle(ctx->device), "vkDeviceWaitIdle(shutdown)");
+  }
   ctx->tearing_down = true;
 
   _VK_TRACE(
@@ -4348,8 +4412,10 @@ void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
     vmaDestroyAllocator(ctx->vma);
 
   _destroy_render_passes(ctx);
-  vkDestroyDevice(ctx->device, NULL);
-  vkDestroyInstance(ctx->instance, NULL);
+  if (!ctx->imports_only) {
+    vkDestroyDevice(ctx->device, NULL);
+    vkDestroyInstance(ctx->instance, NULL);
+  }
 
   alloc->free(ctx->dmabuf_formats, alloc->ctx);
   alloc->free(ctx->acquired_images, alloc->ctx);
@@ -4368,6 +4434,115 @@ static struct rn_vk_context *_state_context(struct rn_state_t *state) {
     return NULL;
 
   return state->backend.ctx;
+}
+
+rn_result_t rn_vk_image_get_handles(struct rn_state_t            *state,
+                                    const struct rn_image_t      *image,
+                                    struct rn_vk_image_handles_t *handles) {
+  struct rn_vk_context *ctx = _state_context(state);
+  if (!ctx || !image || !handles || image->storage != RN_IMAGE_DEDICATED)
+    return RN_ERROR_INVALID_ARGUMENT;
+  struct rn_vk_texture *texture = _texture(ctx, image->texture);
+  if (!texture)
+    return RN_ERROR_INVALID_ARGUMENT;
+  *handles = (struct rn_vk_image_handles_t){
+      .image = texture->image,
+      .view = texture->view,
+      .sampler = texture->sampler,
+      .format = texture->format,
+      .packed_yuv = texture->packed_yuv,
+      .conversion = texture->conversion ? texture->conversion->conversion
+                                        : VK_NULL_HANDLE,
+  };
+  return RN_OK;
+}
+
+rn_result_t rn_vk_import_begin(struct rn_state_t *state) {
+  struct rn_vk_context *ctx = _state_context(state);
+  if (!ctx || !ctx->imports_only || ctx->frame_active || ctx->fatal)
+    return RN_ERROR_BAD_STATE;
+
+  struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
+  if (!frame->uploads_pending && !ctx->acquired_count) {
+    /* A previously uploaded SHM image needs no new acquire submission. */
+    VkResult status =
+        vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX);
+    if (status != VK_SUCCESS)
+      return _result(ctx, status, "vkWaitForFences(import slot)");
+    ctx->frame_active = state->renderer.frame_active = true;
+    return RN_OK;
+  }
+  rn_result_t result = _prepare_frame_uploads(ctx);
+  if (result != RN_OK)
+    return result;
+  result = _prepare_frame_waits(ctx, frame);
+  if (result != RN_OK)
+    return result;
+  result = _dmabuf_acquire_commands(ctx, frame);
+  if (result != RN_OK)
+    return result;
+
+  /* The caller's draw follows this submission on the same graphics queue. */
+  VkResult status = vkEndCommandBuffer(frame->upload_command);
+  if (status != VK_SUCCESS)
+    return _result(ctx, status, "vkEndCommandBuffer(import)");
+  frame->uploads_pending = false;
+  const VkSubmitInfo submit = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .waitSemaphoreCount = frame->wait_count,
+      .pWaitSemaphores = frame->wait_semaphores,
+      .pWaitDstStageMask = frame->wait_stages,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &frame->upload_command,
+  };
+  status = vkQueueSubmit(ctx->queue, 1, &submit, VK_NULL_HANDLE);
+  if (status != VK_SUCCESS) {
+    ctx->fatal = true;
+    return _result(ctx, status, "vkQueueSubmit(import)");
+  }
+  ctx->frame_active = true;
+  state->renderer.frame_active = true;
+  return RN_OK;
+}
+
+rn_result_t rn_vk_import_end(struct rn_state_t *state) {
+  struct rn_vk_context *ctx = _state_context(state);
+  if (!ctx || !ctx->imports_only || !ctx->frame_active || ctx->fatal)
+    return RN_ERROR_BAD_STATE;
+
+  struct rn_vk_frame            *frame = &ctx->frames[ctx->frame_index];
+  const VkCommandBufferBeginInfo begin = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+  VkResult status = vkResetCommandPool(ctx->device, frame->pool, 0);
+  if (status == VK_SUCCESS)
+    status = vkBeginCommandBuffer(frame->command, &begin);
+  if (status == VK_SUCCESS) {
+    _dmabuf_release_commands(ctx, frame->command);
+    status = vkEndCommandBuffer(frame->command);
+  }
+  if (status == VK_SUCCESS)
+    status = vkResetFences(ctx->device, 1, &frame->fence);
+  if (status == VK_SUCCESS) {
+    const VkSubmitInfo submit = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &frame->command,
+    };
+    status = vkQueueSubmit(ctx->queue, 1, &submit, frame->fence);
+  }
+  if (status != VK_SUCCESS) {
+    ctx->fatal = true;
+    return _result(ctx, status, "Vulkan import release");
+  }
+  _dmabuf_release_pending(ctx);
+  frame->submission = ++ctx->submitted;
+  ctx->frame_submitted = true;
+  ctx->frame_active = false;
+  state->renderer.frame_active = false;
+  ctx->frame_index = (ctx->frame_index + 1) % RN_VK_FRAMES_IN_FLIGHT;
+  return RN_OK;
 }
 
 rn_result_t rn_vk_image_upload_shm(struct rn_state_t             *state,
@@ -4902,6 +5077,7 @@ static rn_result_t _wrap_vk_image(struct rn_vk_context *ctx, VkImage image,
   struct rn_vk_texture texture = {0};
 
   texture.image = image;
+  texture.format = format;
   texture.width = width;
   texture.height = height;
   texture.layers = 1;
@@ -5362,6 +5538,16 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
   ctx->destroy_conversion =
       (PFN_vkDestroySamplerYcbcrConversionKHR)vkGetDeviceProcAddr(
           ctx->device, "vkDestroySamplerYcbcrConversionKHR");
+  if (ctx->imports_only && ctx->ycbcr_enabled) {
+    if (!ctx->create_conversion)
+      ctx->create_conversion =
+          (PFN_vkCreateSamplerYcbcrConversionKHR)vkGetDeviceProcAddr(
+              ctx->device, "vkCreateSamplerYcbcrConversion");
+    if (!ctx->destroy_conversion)
+      ctx->destroy_conversion =
+          (PFN_vkDestroySamplerYcbcrConversionKHR)vkGetDeviceProcAddr(
+              ctx->device, "vkDestroySamplerYcbcrConversion");
+  }
   if (ctx->ycbcr_enabled &&
       (!ctx->create_conversion || !ctx->destroy_conversion))
     return RN_ERROR_BACKEND;
@@ -5398,6 +5584,23 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
               ctx->instance,
               "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR");
 
+  if (ctx->imports_only) {
+    /* Vulkan 1.1 promotes these instance commands to core. */
+    if (!ctx->format_properties)
+      ctx->format_properties =
+          (PFN_vkGetPhysicalDeviceFormatProperties2KHR)vkGetInstanceProcAddr(
+              ctx->instance, "vkGetPhysicalDeviceFormatProperties2");
+    if (!ctx->image_properties)
+      ctx->image_properties = (PFN_vkGetPhysicalDeviceImageFormatProperties2KHR)
+          vkGetInstanceProcAddr(ctx->instance,
+                                "vkGetPhysicalDeviceImageFormatProperties2");
+    if (!semaphore_properties)
+      semaphore_properties =
+          (PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR)
+              vkGetInstanceProcAddr(
+                  ctx->instance,
+                  "vkGetPhysicalDeviceExternalSemaphoreProperties");
+  }
   if (!ctx->format_properties || !ctx->image_properties ||
       !ctx->fd_properties || !ctx->import_semaphore_fd || !semaphore_properties)
     return RN_ERROR_BACKEND;
@@ -5637,7 +5840,9 @@ static rn_result_t _dmabuf_acquire_commands(struct rn_vk_context *ctx,
      * not merely before the fragment shader reads the image. */
     frame->wait_stages[frame->wait_count++] =
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    _dmabuf_barrier(ctx, texture, frame->command, true);
+    _dmabuf_barrier(ctx, texture,
+                    ctx->imports_only ? frame->upload_command : frame->command,
+                    true);
   }
   return RN_OK;
 }
@@ -5799,6 +6004,15 @@ static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
   PFN_vkBindImageMemory2KHR bind_memory =
       (PFN_vkBindImageMemory2KHR)vkGetDeviceProcAddr(ctx->device,
                                                      "vkBindImageMemory2KHR");
+  if (ctx->imports_only) {
+    if (!get_requirements)
+      get_requirements =
+          (PFN_vkGetImageMemoryRequirements2KHR)vkGetDeviceProcAddr(
+              ctx->device, "vkGetImageMemoryRequirements2");
+    if (!bind_memory)
+      bind_memory = (PFN_vkBindImageMemory2KHR)vkGetDeviceProcAddr(
+          ctx->device, "vkBindImageMemory2");
+  }
   if (!get_requirements || !bind_memory) {
     result = RN_ERROR_BACKEND;
     goto fail;

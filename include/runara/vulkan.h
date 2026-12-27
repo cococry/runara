@@ -115,6 +115,42 @@ struct rn_vk_native_handles_t {
   uint32_t         graphics_queue_family;
 };
 
+/* Borrow an existing device and graphics queue. Enable DMA-BUF only when
+ * the device was created with Runara's external memory, DRM modifier,
+ * foreign queue and sync-file semaphore extensions. Set the YCbCr flags
+ * only for features enabled on that device. */
+struct rn_vk_import_options_t {
+  struct rn_vk_native_handles_t handles;
+  bool                          enable_dmabuf_import;
+  bool                          sampler_ycbcr_conversion;
+  bool                          ycbcr_2plane_444;
+};
+
+struct rn_vk_image_handles_t {
+  VkImage                  image;
+  VkImageView              view;
+  VkSampler                sampler;
+  VkFormat                 format;
+  VkSamplerYcbcrConversion conversion;
+  uint32_t                 packed_yuv;
+};
+
+/* Borrow native resources of a dedicated image until rn_texture_release(). */
+rn_result_t rn_vk_image_get_handles(struct rn_state_t            *state,
+                                    const struct rn_image_t      *image,
+                                    struct rn_vk_image_handles_t *handles);
+
+/* Submit pending uploads and DMA-BUF acquisitions on the borrowed queue.
+ * Import or reacquire each sampled DMA-BUF before this call. Submit your
+ * sampling work on that same queue between begin and end. The caller must
+ * externally synchronize queue access. Imported images are shader-readable
+ * during the interval. These calls are for import-only states. */
+rn_result_t rn_vk_import_begin(struct rn_state_t *state);
+
+/* Submit ownership releases after the application's work. Completion is
+ * tracked by rn_vk_submission_status() and rn_vk_wait_for_render(). */
+rn_result_t rn_vk_import_end(struct rn_state_t *state);
+
 /* Borrow a host-created VkImage.
  * The image and its VkDeviceMemory remain owned by the host.
  * Runara owns only its image view and framebuffer.

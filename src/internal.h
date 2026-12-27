@@ -29,9 +29,10 @@
 #include "src/renderer.h"
 
 struct rn_state_t {
-  struct rn_allocator_t allocator;
-  struct rn_log_t       log;
-  bool                  owns_log_stream;
+  struct rn_allocator_t  allocator;
+  struct rn_log_t        log;
+  bool                   owns_log_stream;
+  struct rn_gl_importer *gl_importer;
 
   struct rn_backend_impl_t  backend;
   bool                      backend_init;
@@ -42,3 +43,16 @@ struct rn_state_t {
   struct rn_renderer_t renderer;
   bool                 renderer_init;
 };
+
+#ifdef RN_HAS_OPENGL
+bool rn_gl_import_backend(struct rn_state_t                   *state,
+                          const struct rn_gl_import_options_t *options);
+bool rn_gl_init_import_backend(struct rn_state_t *state, rn_gl_load_proc load);
+bool rn_gl_is_shm(struct rn_state_t *state, const struct rn_image_t *image);
+void rn_gl_adopt_texture(struct rn_state_t       *state,
+                         const struct rn_image_t *image, bool shm);
+#endif
+#ifdef RN_HAS_VULKAN
+bool rn_vk_import_backend(struct rn_state_t                   *state,
+                          const struct rn_vk_import_options_t *options);
+#endif
