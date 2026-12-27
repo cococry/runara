@@ -42,14 +42,29 @@
       return check_result;                                                     \
   } while (0)
 
+struct rn_instance_queue_t {
+  struct rn_quad_instance_t instances[RN_RENDERER_MAX_INSTANCES];
+  rn_buffer_handle_t       *buffers;
+  size_t                    count;
+  size_t                    used;
+};
+
 static rn_result_t _submit_instance(struct rn_state_t               *state,
                                     const struct rn_quad_instance_t *instance,
                                     rn_pipeline_handle_t             pipeline,
                                     rn_texture_handle_t              texture,
                                     bool                             opaque);
+static rn_result_t _flush(struct rn_state_t *state);
 static rn_result_t _configure_draw(struct rn_state_t   *state,
-                                   rn_pipeline_handle_t pipeline);
+                                   rn_pipeline_handle_t pipeline,
+                                   rn_buffer_handle_t   instances);
 static bool _valid_pixels(uint32_t width, uint32_t height, size_t byte_count);
+
+static const struct rn_buffer_desc_t _instance_desc = {
+    .target = RN_BUFFER_VERTEX,
+    .usage = RN_BUFFER_DYNAMIC,
+    .size = sizeof(struct rn_quad_instance_t) * RN_RENDERER_MAX_INSTANCES,
+};
 
 static const struct rn_quad_vertex_t _quad_vertices[4] = {
     {{0.0f, 0.0f}, {0.0f, 0.0f}},
@@ -105,7 +120,7 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
     return RN_OK;
 
   if (renderer->instance_count >= RN_RENDERER_MAX_INSTANCES)
-    return RN_ERROR_OVERFLOW;
+    RN_RENDERER_CHECK(_flush(state));
 
   struct rn_draw_batch_t *batch = NULL;
   uint32_t                texture_slot = 0;
@@ -150,9 +165,6 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
 
   if (!batch) {
 
-    if (renderer->batch_count >= RN_RENDERER_MAX_INSTANCES)
-      return RN_ERROR_OVERFLOW;
-
     /* make new batch */
     batch = &renderer->batches[renderer->batch_count++];
 
@@ -187,8 +199,84 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
   return RN_OK;
 }
 
+static rn_result_t _flush(struct rn_state_t *state) {
+  RN_PROFILE_SCOPE_NAMED("Runara: submit draws");
+  struct rn_renderer_t     *renderer = &state->renderer;
+  struct rn_backend_impl_t *backend = &state->backend;
+
+  if (!renderer->instance_count)
+    return RN_OK;
+
+  struct rn_instance_queue_t *queue = (void *)renderer->instances;
+  rn_buffer_handle_t          instances = renderer->instance_buffer;
+
+  /* Vulkan reads the buffers when the frame runs, so each chunk needs its own */
+  if (state->backend_type == RN_RENDER_BACKEND_VULKAN && queue->used) {
+    size_t index = queue->used - 1;
+    if (index == queue->count) {
+      struct rn_allocator_t *allocator = &state->allocator;
+      rn_buffer_handle_t *buffers = allocator->realloc(
+          queue->buffers, (index + 1) * sizeof(*buffers), allocator->ctx);
+
+      if (!buffers)
+        return RN_ERROR_OUT_OF_MEMORY;
+
+      queue->buffers = buffers;
+      RN_RENDERER_CHECK(backend->create_buffer(backend->ctx, &_instance_desc,
+                                               &buffers[index]));
+      queue->count++;
+    }
+
+    instances = queue->buffers[index];
+  }
+
+  RN_RENDERER_CHECK(backend->write_buffer(
+      backend->ctx, instances, 1, 0, renderer->instances,
+      sizeof(*renderer->instances) * renderer->instance_count));
+
+  rn_pipeline_handle_t active_pipeline = RN_INVALID_HANDLE;
+
+  for (uint32_t i = 0; i < renderer->batch_count; i++) {
+    const struct rn_draw_batch_t *batch = &renderer->batches[i];
+    rn_pipeline_handle_t pipeline = batch->pipeline;
+
+    if (backend->single_texture_batches && batch->texture_count == 1) {
+      if (pipeline == renderer->dedicated_pipeline)
+        pipeline = renderer->dedicated_single_pipeline;
+      else if (pipeline == renderer->dedicated_premultiplied_pipeline)
+        pipeline = renderer->dedicated_single_premultiplied_pipeline;
+    }
+
+    if (pipeline != active_pipeline) {
+      RN_RENDERER_CHECK(_configure_draw(state, pipeline, instances));
+      active_pipeline = pipeline;
+    }
+
+    for (uint32_t slot = 0; slot < batch->texture_count; slot++)
+      RN_RENDERER_CHECK(
+          backend->set_texture(backend->ctx, slot, batch->textures[slot]));
+
+    const struct rn_draw_indexed_instanced_t draw = {
+        .index_count = 6,
+        .opaque = batch->opaque,
+        .index_offset = 0,
+        .vertex_offset = 0,
+        .instance_count = batch->instance_count,
+        .instance_offset = batch->first_instance,
+    };
+
+    RN_RENDERER_CHECK(backend->draw_indexed_instanced(backend->ctx, &draw));
+  }
+
+  queue->used++;
+  renderer->instance_count = 0;
+  renderer->batch_count = 0;
+  return RN_OK;
+}
+
 static rn_result_t _configure_draw(struct rn_state_t   *state,
-                                   rn_pipeline_handle_t pipeline) {
+                                   rn_pipeline_handle_t pipeline,
+                                   rn_buffer_handle_t   instances) {
   RN_PROFILE_SCOPE();
   struct rn_backend_impl_t *backend = &state->backend;
   struct rn_renderer_t     *renderer = &state->renderer;
@@ -199,7 +287,7 @@ static rn_result_t _configure_draw(struct rn_state_t   *state,
   RN_RENDERER_CHECK(
       backend->set_vertex_buffer(backend->ctx, renderer->vertex_buffer, 0));
   RN_RENDERER_CHECK(
-      backend->set_vertex_buffer(backend->ctx, renderer->instance_buffer, 1));
+      backend->set_vertex_buffer(backend->ctx, instances, 1));
   RN_RENDERER_CHECK(
       backend->set_index_buffer(backend->ctx, renderer->index_buffer));
 
@@ -238,7 +326,7 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
 
   RN_TRACE(
       state->log,
-      "initializing 2D renderer (max instances=%u, dedicated texture slots=%u)",
+      "initializing 2D renderer (instances per chunk=%u, dedicated texture slots=%u)",
       (unsigned)RN_RENDERER_MAX_INSTANCES,
       (unsigned)RN_RENDERER_MAX_TEXTURE_SLOTS);
 
@@ -255,8 +343,15 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
   renderer->dedicated_single_premultiplied_pipeline = RN_INVALID_HANDLE;
   renderer->atlas_texture = RN_INVALID_HANDLE;
 
-  renderer->instances = allocator->alloc(
-      sizeof(*renderer->instances) * RN_RENDERER_MAX_INSTANCES, allocator->ctx);
+  struct rn_instance_queue_t *queue =
+      allocator->alloc(sizeof(*queue), allocator->ctx);
+  if (queue) {
+    queue->buffers = NULL;
+    queue->count = 0;
+    renderer->instances = queue->instances;
+  }
+
+
   renderer->batches = allocator->alloc(
       sizeof(*renderer->batches) * RN_RENDERER_MAX_INSTANCES, allocator->ctx);
 
@@ -275,12 +370,6 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
                                               .size = sizeof(_quad_indices),
                                               .data = _quad_indices};
 
-  const struct rn_buffer_desc_t instance_desc = {
-      .target = RN_BUFFER_VERTEX,
-      .usage = RN_BUFFER_DYNAMIC,
-      .size = sizeof(*renderer->instances) * RN_RENDERER_MAX_INSTANCES,
-      .data = NULL};
-
   rn_result_t result = backend->create_buffer(backend->ctx, &vertex_desc,
                                               &renderer->vertex_buffer);
 
@@ -293,7 +382,7 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
   if (result != RN_OK)
     goto failed;
 
-  result = backend->create_buffer(backend->ctx, &instance_desc,
+  result = backend->create_buffer(backend->ctx, &_instance_desc,
                                   &renderer->instance_buffer);
 
   if (result != RN_OK)
@@ -538,8 +627,17 @@ void rn_renderer_fini(struct rn_state_t *state) {
 
   if (allocator->free) {
 
-    if (renderer->instances)
-      allocator->free(renderer->instances, allocator->ctx);
+    if (renderer->instances) {
+      struct rn_instance_queue_t *queue = (void *)renderer->instances;
+
+      for (size_t i = 0; i < queue->count; i++)
+        backend->destroy_buffer(backend->ctx, queue->buffers[i]);
+
+      if (queue->buffers)
+        allocator->free(queue->buffers, allocator->ctx);
+
+      allocator->free(queue, allocator->ctx);
+    }
 
     if (renderer->batches)
       allocator->free(renderer->batches, allocator->ctx);
@@ -591,6 +689,8 @@ rn_result_t rn_begin(struct rn_state_t *state) {
 
   RN_RENDERER_CHECK(result);
 
+  struct rn_instance_queue_t *queue = (void *)renderer->instances;
+  queue->used = 0;
   renderer->instance_count = 0;
   renderer->batch_count = 0;
   renderer->frame_active = true;
@@ -719,64 +819,7 @@ rn_result_t rn_end(struct rn_state_t *state) {
     return RN_OK;
   }
 
-  rn_result_t result = RN_OK;
-
-  if (renderer->instance_count) {
-    RN_PROFILE_SCOPE_NAMED("Runara: submit draws");
-    result = backend->write_buffer(
-        backend->ctx, renderer->instance_buffer, 1, 0, renderer->instances,
-        sizeof(*renderer->instances) * renderer->instance_count);
-
-    if (result != RN_OK)
-      goto finish;
-
-    rn_pipeline_handle_t active_pipeline = RN_INVALID_HANDLE;
-
-    for (uint32_t batch_index = 0; batch_index < renderer->batch_count;
-         batch_index++) {
-      const struct rn_draw_batch_t *batch = &renderer->batches[batch_index];
-
-      rn_pipeline_handle_t pipeline = batch->pipeline;
-      if (backend->single_texture_batches && batch->texture_count == 1) {
-        if (pipeline == renderer->dedicated_pipeline)
-          pipeline = renderer->dedicated_single_pipeline;
-        else if (pipeline == renderer->dedicated_premultiplied_pipeline)
-          pipeline = renderer->dedicated_single_premultiplied_pipeline;
-      }
-      if (pipeline != active_pipeline) {
-        result = _configure_draw(state, pipeline);
-
-        if (result != RN_OK)
-          goto finish;
-
-        active_pipeline = pipeline;
-      }
-
-      for (uint32_t slot = 0; slot < batch->texture_count; slot++) {
-        result =
-            backend->set_texture(backend->ctx, slot, batch->textures[slot]);
-
-        if (result != RN_OK)
-          goto finish;
-      }
-
-      const struct rn_draw_indexed_instanced_t draw = {
-          .index_count = 6,
-          .opaque = batch->opaque,
-          .index_offset = 0,
-          .vertex_offset = 0,
-          .instance_count = batch->instance_count,
-          .instance_offset = batch->first_instance,
-      };
-
-      result = backend->draw_indexed_instanced(backend->ctx, &draw);
-
-      if (result != RN_OK)
-        goto finish;
-    }
-  }
-
-finish: {
+  rn_result_t result = _flush(state);
   rn_result_t end_result = backend->end_frame(backend->ctx, result == RN_OK);
   if (state->damage)
     state->damage->frame_target = NULL;
@@ -784,7 +827,6 @@ finish: {
   renderer->frame_active = false;
 
   return result == RN_OK ? end_result : result;
-}
 }
 
 rn_result_t rn_image_dedicated(struct rn_state_t *state, uint32_t width,

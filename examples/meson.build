@@ -9,6 +9,7 @@ if get_option('glfw-examples')
       'damage-gl',
       'custom-log-gl',
       'custom-shader-gl',
+      'rect-benchmark-gl',
     ]
   endif
 
