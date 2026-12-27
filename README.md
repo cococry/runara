@@ -14,9 +14,10 @@ ligatures via text shaping, **multi-level caching** & more. The text engine is a
 
 ## Features
 - **Vulkan & OpenGL** backend support 
-- Efficient instanced & batched 2D renderer 
+- Efficient instanced & batched 2D renderer
 - Merging of adjacent render batches
 - Optimized 3D texture atlas
+- Small and readable codebase
 - **Highly embeddable**; does not force any display platform  
 - Ability to supply [custom shaders](https://github.com/cococry/runara/blob/master/examples/custom-shader-gl.c)
 - Sophisticated but optional [text subsystem](https://github.com/cococry/runara/tree/master/src/modules/text)
