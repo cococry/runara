@@ -1,7 +1,7 @@
 project(
   'runara',
   'c',
-  version: '5.5.4',
+  version: '5.6.0',
   meson_version: '>= 1.2.0',
   default_options: [
     'default_library=shared',
@@ -76,6 +76,15 @@ if build_opengl
   runara_deps += [
     dep_gl,
   ]
+
+  if host_machine.system() == 'linux'
+    dep_egl = dependency('egl', required: false)
+    if dep_egl.found()
+      runara_sources += files('src/opengl/import.c')
+      runara_deps += dep_egl
+      runara_cflags += '-DRN_HAS_EGL_IMPORT=1'
+    endif
+  endif
 
   if host_machine.system() != 'windows'
     runara_deps += cc.find_library('dl', required: false)

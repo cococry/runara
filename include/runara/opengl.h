@@ -2,6 +2,64 @@
 
 #include "runara/runara.h"
 
+/* Borrow a current desktop OpenGL context and its EGL display. */
+struct rn_gl_import_options_t {
+  void *display;
+  void *context;
+};
+
+#define RN_GL_DMABUF_MAX_PLANES 4
+
+struct rn_gl_dmabuf_plane_t {
+  int      fd;
+  uint32_t offset, stride;
+};
+
+struct rn_gl_dmabuf_desc_t {
+  uint32_t                    width, height, format;
+  uint64_t                    modifier;
+  uint32_t                    plane_count;
+  struct rn_gl_dmabuf_plane_t planes[RN_GL_DMABUF_MAX_PLANES];
+  int                         acquire_fence_fd;
+  bool                        premultiplied;
+};
+
+struct rn_gl_shm_desc_t {
+  uint32_t    width, height, stride;
+  const void *data;
+  size_t      size;
+  bool        opaque;
+};
+
+/* Prepare imports on a regular Runara state using the current EGL context.
+ * Import-only states do this during initialization. Keep the same context
+ * current for all imports, reads and releases. */
+rn_result_t rn_gl_prepare_imports(struct rn_state_t *state);
+
+/* Check that the EGL context used for imports is current. */
+bool rn_gl_import_context_current(const struct rn_state_t *state);
+
+/* Import a DMA-BUF into a zero-initialized image. Plane FDs and the acquire
+ * fence are borrowed. Use -1 for implicit synchronization. The texture
+ * samples the original storage. Release it with rn_texture_release(). */
+rn_result_t rn_gl_image_from_dmabuf(struct rn_state_t                *state,
+                                    const struct rn_gl_dmabuf_desc_t *desc,
+                                    struct rn_image_t                *image);
+
+/* Upload native-endian ARGB8888 or opaque XRGB8888 pixels. Reuse an existing
+ * SHM image of the same size and opacity to update its contents. */
+rn_result_t rn_gl_image_upload_shm(struct rn_state_t             *state,
+                                   const struct rn_gl_shm_desc_t *desc,
+                                   struct rn_image_t             *image);
+
+/* Borrow the native texture name until rn_texture_release(). */
+uint32_t rn_gl_image_texture(const struct rn_state_t *state,
+                             const struct rn_image_t *image);
+
+/* Export a sync file for preceding GL reads. The caller closes the FD.
+ * If native fences are unavailable, finish the reads and return -1. */
+int rn_gl_export_release_fence(struct rn_state_t *state);
+
 /* Borrow an existing OpenGL 2D texture.
  * Runara registers the texture for rendering but does not own it.
  * The caller must ensure the texture belongs to the current OpenGL context
