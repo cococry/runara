@@ -134,9 +134,11 @@ struct rn_text_preserved_layout_t {
 struct rn_text_location_t {
   struct rn_image_t             image;
   const struct rn_text_glyph_t *glyph;
+  uint64_t                      frame;
 };
 
 struct rn_text_t {
+  struct rn_atlas_client_t       client;
   struct rn_text_font_manager_t *fonts;
   struct rn_color_t              color;
   float                          scale;
@@ -150,7 +152,6 @@ struct rn_text_t {
     uint64_t                  key;
     struct rn_text_location_t value;
   }                 *locations;
-  struct rn_state_t *state;
   bool               has_clip;
   struct rn_rect_t   clip;
 };
@@ -236,6 +237,7 @@ static rn_result_t
                                                   rn_text_font_handle_t font, float width);
 static struct rn_rect_t _text_clip(const struct rn_text_t  *text,
                                    const struct rn_state_t *state);
+static void _text_reclaim(struct rn_atlas_client_t *client);
 static rn_result_t      _text_location(struct rn_text_t     *text,
                                        struct rn_state_t    *state,
                                        rn_text_font_handle_t font, uint32_t index,
@@ -1600,6 +1602,24 @@ static struct rn_rect_t _text_clip(const struct rn_text_t  *text,
   return clip;
 }
 
+static void _text_reclaim(struct rn_atlas_client_t *client) {
+  struct rn_text_t *text = (void *)client;
+  struct rn_renderer_t *renderer = &client->state->renderer;
+
+  /* only glyphs touched this frame can still be in the draw queue */
+  for (ptrdiff_t i = hmlen(text->locations); i > 0; i--) {
+    struct rn_text_location_t *old = &text->locations[i - 1].value;
+    if (renderer->frame_active && old->frame == renderer->frame_number)
+      continue;
+
+    if (old->image.width)
+      rn_atlas_release(client->state, &old->image, false);
+
+    uint64_t old_key = text->locations[i - 1].key;
+    (void)hmdel(text->locations, old_key);
+  }
+}
+
 static rn_result_t _text_location(struct rn_text_t     *text,
                                   struct rn_state_t    *state,
                                   rn_text_font_handle_t font, uint32_t index,
@@ -1607,13 +1627,17 @@ static rn_result_t _text_location(struct rn_text_t     *text,
   uint64_t  key = (uint64_t)font << 32 | index;
   ptrdiff_t found = hmgeti(text->locations, key);
   if (found >= 0) {
+    text->locations[found].value.frame = state->renderer.frame_number;
     *out = text->locations[found].value;
     return RN_OK;
   }
 
   const struct rn_text_glyph_t *glyph;
   RN_TEXT_TRY(rn_text_font_get_or_load_glyph(text->fonts, font, index, &glyph));
-  struct rn_text_location_t location = {.glyph = glyph};
+  struct rn_text_location_t location = {
+      .glyph = glyph,
+      .frame = state->renderer.frame_number,
+  };
   if (glyph->width && glyph->height) {
     uint32_t width = glyph->width + 2, height = glyph->height + 2;
     if (width < glyph->width || height < glyph->height ||
@@ -1650,15 +1674,6 @@ static rn_result_t _text_location(struct rn_text_t     *text,
     free(pixels);
     if (result != RN_OK)
       return result;
-
-    float du = (location.image.uv[2] - location.image.uv[0]) / width;
-    float dv = (location.image.uv[3] - location.image.uv[1]) / height;
-    location.image.uv[0] += du;
-    location.image.uv[1] += dv;
-    location.image.uv[2] -= du;
-    location.image.uv[3] -= dv;
-    location.image.width = glyph->width;
-    location.image.height = glyph->height;
   }
 
   hmput(text->locations, key, location);
@@ -1772,7 +1787,12 @@ _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
       float right = fminf(rect.x + rect.width, clip.x + clip.width);
       float bottom = fminf(rect.y + rect.height, clip.y + clip.height);
       if (left < right && top < bottom) {
+        /* keep the original padded region in the cache so we can free it */
         struct rn_image_t image = location.image;
+        image.uv[0] += 1.0f / RN_RENDERER_ATLAS_WIDTH;
+        image.uv[1] += 1.0f / RN_RENDERER_ATLAS_HEIGHT;
+        image.uv[2] -= 1.0f / RN_RENDERER_ATLAS_WIDTH;
+        image.uv[3] -= 1.0f / RN_RENDERER_ATLAS_HEIGHT;
         float du = image.uv[2] - image.uv[0], dv = image.uv[3] - image.uv[1];
         image.uv[2] = image.uv[0] + du * (right - rect.x) / rect.width;
         image.uv[3] = image.uv[1] + dv * (bottom - rect.y) / rect.height;
@@ -1830,10 +1850,17 @@ static rn_result_t _text_render_state(struct rn_text_t  *text,
     return RN_ERROR_BAD_STATE;
 
   /* glyph locations belong to the renderer atlas that received their upload */
-  if (text->state && text->state != state)
+  if (text->client.state && text->client.state != state)
     return RN_ERROR_BAD_STATE;
 
-  text->state = state;
+  if (!text->client.state) {
+    hmfree(text->locations);
+    text->client.state = state;
+    text->client.reclaim = _text_reclaim;
+    text->client.next = state->renderer.atlas_clients;
+    state->renderer.atlas_clients = &text->client;
+  }
+
   return RN_OK;
 }
 
@@ -1889,7 +1916,7 @@ void rn_text_fini(struct rn_text_t *text) {
     return;
 
   _text_invalidate(text);
-  hmfree(text->locations);
+  rn_text_detach_renderer(text);
   for (ptrdiff_t i = 0; i < arrlen(text->fallback_paths); i++) {
     free(text->fallback_paths[i]);
   }
@@ -1946,8 +1973,23 @@ void rn_text_detach_renderer(struct rn_text_t *text) {
   if (!text)
     return;
 
+  struct rn_state_t *state = text->client.state;
+  if (state) {
+    for (ptrdiff_t i = 0; i < hmlen(text->locations); i++) {
+      struct rn_image_t *image = &text->locations[i].value.image;
+      if (image->width)
+        rn_atlas_release(state, image, state->renderer.frame_active);
+    }
+
+    struct rn_atlas_client_t **link = &state->renderer.atlas_clients;
+    while (*link != &text->client)
+      link = &(*link)->next;
+
+    *link = text->client.next;
+    text->client.state = NULL;
+  }
+
   hmfree(text->locations);
-  text->state = NULL;
 }
 
 rn_result_t rn_text_set_fallback_fonts(struct rn_text_t  *text,

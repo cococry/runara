@@ -23,7 +23,7 @@
 #pragma once
 
 #include "runara/runara.h"
-#include "vendor/linesky/linesky.h"
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -55,6 +55,23 @@ struct rn_draw_batch_t {
   uint32_t             instance_count;
 };
 
+struct rn_atlas_rect_t {
+  uint16_t x, y, width, height;
+  bool     pending;
+};
+
+struct rn_atlas_layer_t {
+  struct rn_atlas_rect_t *rects;
+  size_t                  capacity, free_count, live_count;
+  bool                    pending;
+};
+
+struct rn_atlas_client_t {
+  struct rn_state_t        *state;
+  struct rn_atlas_client_t *next;
+  void (*reclaim)(struct rn_atlas_client_t *client);
+};
+
 struct rn_renderer_t {
   rn_buffer_handle_t   vertex_buffer;
   rn_buffer_handle_t   index_buffer;
@@ -75,9 +92,14 @@ struct rn_renderer_t {
   bool                       frame_active;
   bool                       initialized;
 
-  ls_atlas2d *atlas_layers;
-  ls_vec2d   *atlas_scratch;
+  struct rn_atlas_layer_t   atlas_layers[RN_RENDERER_ATLAS_LAYERS];
+  struct rn_atlas_client_t *atlas_clients;
+  uint64_t                  frame_number;
+  bool                      atlas_pending;
 };
 
 rn_result_t rn_renderer_init(struct rn_state_t *state);
 void        rn_renderer_fini(struct rn_state_t *state);
+
+void rn_atlas_release(struct rn_state_t *state, const struct rn_image_t *image,
+                      bool defer);

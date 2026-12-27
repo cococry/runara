@@ -21,9 +21,6 @@
  * SOFTWARE.
  */
 
-#define LINESKY_IMPLEMENTATION
-#include "vendor/linesky/linesky.h"
-
 #include "src/internal.h"
 #include "src/log.h"
 #include <stdlib.h>
@@ -59,6 +56,16 @@ static rn_result_t _configure_draw(struct rn_state_t   *state,
                                    rn_pipeline_handle_t pipeline,
                                    rn_buffer_handle_t   instances);
 static bool _valid_pixels(uint32_t width, uint32_t height, size_t byte_count);
+
+static bool _atlas_find(struct rn_renderer_t *renderer,
+                        struct rn_atlas_rect_t *rect, uint32_t *layer,
+                        size_t *index);
+static rn_result_t _atlas_reserve(struct rn_allocator_t *allocator,
+                                  struct rn_atlas_layer_t *atlas);
+static void _atlas_commit(struct rn_atlas_layer_t *atlas, size_t index,
+                          struct rn_atlas_rect_t rect);
+static void _atlas_free(struct rn_atlas_layer_t *atlas, size_t index);
+static void _atlas_collect(struct rn_renderer_t *renderer);
 
 static const struct rn_buffer_desc_t _instance_desc = {
     .target = RN_BUFFER_VERTEX,
@@ -307,6 +314,167 @@ static bool _valid_pixels(uint32_t width, uint32_t height, size_t byte_count) {
   return byte_count >= (size_t)width * height * 4u;
 }
 
+static bool _atlas_find(struct rn_renderer_t *renderer,
+                        struct rn_atlas_rect_t *rect, uint32_t *layer,
+                        size_t *index) {
+  uint32_t best = UINT32_MAX;
+  *layer = RN_RENDERER_ATLAS_LAYERS;
+  rect->x = 0;
+  rect->y = 0;
+
+  for (uint32_t i = 0; i < RN_RENDERER_ATLAS_LAYERS; i++) {
+    const struct rn_atlas_layer_t *atlas = &renderer->atlas_layers[i];
+
+    /* only open a fresh layer if none of the others has room */
+    if (!atlas->live_count) {
+      if (*layer == RN_RENDERER_ATLAS_LAYERS) {
+        *layer = i;
+        *index = 0;
+      }
+
+      continue;
+    }
+
+    for (size_t j = 0; j < atlas->free_count; j++) {
+      const struct rn_atlas_rect_t gap = atlas->rects[j];
+      if (gap.width < rect->width || gap.height < rect->height)
+        continue;
+
+      /* keep the tightest fit along one edge, then the other */
+      uint32_t dx = gap.width - rect->width;
+      uint32_t dy = gap.height - rect->height;
+      uint32_t score = dx < dy ? (dx << 16) | dy : (dy << 16) | dx;
+      if (score >= best)
+        continue;
+
+      best = score;
+      *layer = i;
+      *index = j;
+      rect->x = gap.x;
+      rect->y = gap.y;
+      if (!score)
+        return true;
+    }
+  }
+
+  return *layer < RN_RENDERER_ATLAS_LAYERS;
+}
+
+static rn_result_t _atlas_reserve(struct rn_allocator_t *allocator,
+                                  struct rn_atlas_layer_t *atlas) {
+  /* one gap can turn into two gaps and a live image */
+  if (atlas->capacity >= atlas->free_count + atlas->live_count + 2)
+    return RN_OK;
+
+  size_t capacity = atlas->capacity ? atlas->capacity * 2 : 32;
+  struct rn_atlas_rect_t *rects = allocator->realloc(
+      atlas->rects, capacity * sizeof(*rects), allocator->ctx);
+  if (!rects)
+    return RN_ERROR_OUT_OF_MEMORY;
+
+  /* free rectangles grow from the front and live ones from the back.
+   * this way releasing an image never needs an allocation */
+  if (atlas->live_count)
+    memmove(rects + capacity - atlas->live_count,
+            rects + atlas->capacity - atlas->live_count,
+            atlas->live_count * sizeof(*rects));
+
+  atlas->rects = rects;
+  atlas->capacity = capacity;
+  return RN_OK;
+}
+
+static void _atlas_commit(struct rn_atlas_layer_t *atlas, size_t index,
+                          struct rn_atlas_rect_t rect) {
+  struct rn_atlas_rect_t gap = {
+      .width = RN_RENDERER_ATLAS_WIDTH,
+      .height = RN_RENDERER_ATLAS_HEIGHT,
+  };
+
+  if (atlas->live_count) {
+    gap = atlas->rects[index];
+    atlas->rects[index] = atlas->rects[--atlas->free_count];
+  }
+
+  uint16_t dx = gap.width - rect.width;
+  uint16_t dy = gap.height - rect.height;
+
+  /* keep the longer leftover edge intact for the next image */
+  if (dx)
+    atlas->rects[atlas->free_count++] = (struct rn_atlas_rect_t){
+        .x = rect.x + rect.width,
+        .y = rect.y,
+        .width = dx,
+        .height = dx > dy ? gap.height : rect.height,
+    };
+
+  if (dy)
+    atlas->rects[atlas->free_count++] = (struct rn_atlas_rect_t){
+        .x = rect.x,
+        .y = rect.y + rect.height,
+        .width = dx > dy ? rect.width : gap.width,
+        .height = dy,
+    };
+
+  atlas->rects[atlas->capacity - ++atlas->live_count] = rect;
+}
+
+static void _atlas_free(struct rn_atlas_layer_t *atlas, size_t index) {
+  struct rn_atlas_rect_t rect = atlas->rects[index];
+  atlas->rects[index] = atlas->rects[atlas->capacity - atlas->live_count];
+  atlas->live_count--;
+
+  if (!atlas->live_count) {
+    atlas->free_count = 0;
+    return;
+  }
+
+  /* joining one pair can line up another edge */
+  for (size_t i = 0; i < atlas->free_count;) {
+    struct rn_atlas_rect_t gap = atlas->rects[i];
+    if (gap.y == rect.y && gap.height == rect.height &&
+        (gap.x + gap.width == rect.x || rect.x + rect.width == gap.x)) {
+      if (gap.x < rect.x)
+        rect.x = gap.x;
+
+      rect.width += gap.width;
+    } else if (gap.x == rect.x && gap.width == rect.width &&
+               (gap.y + gap.height == rect.y || rect.y + rect.height == gap.y)) {
+      if (gap.y < rect.y)
+        rect.y = gap.y;
+
+      rect.height += gap.height;
+    } else {
+      i++;
+      continue;
+    }
+
+    atlas->rects[i] = atlas->rects[--atlas->free_count];
+    i = 0;
+  }
+
+  rect.pending = false;
+  atlas->rects[atlas->free_count++] = rect;
+}
+
+static void _atlas_collect(struct rn_renderer_t *renderer) {
+  for (uint32_t i = 0; i < RN_RENDERER_ATLAS_LAYERS; i++) {
+    struct rn_atlas_layer_t *atlas = &renderer->atlas_layers[i];
+    if (!atlas->pending)
+      continue;
+
+    for (size_t j = atlas->capacity - atlas->live_count; j < atlas->capacity;
+         j++) {
+      if (atlas->rects[j].pending)
+        _atlas_free(atlas, j);
+    }
+
+    atlas->pending = false;
+  }
+
+  renderer->atlas_pending = false;
+}
+
 rn_result_t rn_renderer_init(struct rn_state_t *state) {
   RN_PROFILE_SCOPE();
 
@@ -514,45 +682,6 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
   if (result != RN_OK)
     goto failed;
 
-  /* linesky supports only up until uint16 dimensions */
-
-  if (RN_RENDERER_ATLAS_WIDTH > UINT16_MAX ||
-      RN_RENDERER_ATLAS_HEIGHT > UINT16_MAX)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  /* create linesky atlas layers */
-  renderer->atlas_layers = allocator->alloc(sizeof(*renderer->atlas_layers) *
-                                                RN_RENDERER_ATLAS_LAYERS,
-                                            allocator->ctx);
-
-  if (!renderer->atlas_layers) {
-    result = RN_ERROR_OUT_OF_MEMORY;
-    goto failed;
-  }
-
-  renderer->atlas_scratch = allocator->alloc(
-      sizeof(ls_vec2d) * RN_RENDERER_ATLAS_WIDTH, allocator->ctx);
-
-  if (!renderer->atlas_scratch) {
-    result = RN_ERROR_OUT_OF_MEMORY;
-    goto failed;
-  }
-
-  memset(renderer->atlas_layers, 0,
-         sizeof(*renderer->atlas_layers) * RN_RENDERER_ATLAS_LAYERS);
-
-  for (uint32_t layer = 0; layer < RN_RENDERER_ATLAS_LAYERS; layer++) {
-
-    ls_atlas_init(
-        &renderer->atlas_layers[layer],
-        (ls_vec2d){RN_RENDERER_ATLAS_WIDTH, RN_RENDERER_ATLAS_HEIGHT});
-
-    if (!renderer->atlas_layers[layer]._init) {
-      result = RN_ERROR_OUT_OF_MEMORY;
-      goto failed;
-    }
-  }
-
   renderer->initialized = true;
 
   RN_TRACE(state->log, "created RGBA8 atlas texture %u (%ux%u, %u layers)",
@@ -643,16 +772,14 @@ void rn_renderer_fini(struct rn_state_t *state) {
       allocator->free(renderer->batches, allocator->ctx);
   }
 
-  if (renderer->atlas_layers) {
+  for (struct rn_atlas_client_t *client = renderer->atlas_clients; client;
+       client = client->next)
+    client->state = NULL;
 
-    for (uint32_t layer = 0; layer < RN_RENDERER_ATLAS_LAYERS; layer++)
-      free(renderer->atlas_layers[layer].skyline);
-
-    allocator->free(renderer->atlas_layers, allocator->ctx);
+  for (uint32_t i = 0; i < RN_RENDERER_ATLAS_LAYERS; i++) {
+    if (renderer->atlas_layers[i].rects)
+      allocator->free(renderer->atlas_layers[i].rects, allocator->ctx);
   }
-
-  if (renderer->atlas_scratch)
-    allocator->free(renderer->atlas_scratch, allocator->ctx);
 
   memset(renderer, 0, sizeof(*renderer));
 
@@ -693,6 +820,7 @@ rn_result_t rn_begin(struct rn_state_t *state) {
   queue->used = 0;
   renderer->instance_count = 0;
   renderer->batch_count = 0;
+  renderer->frame_number++;
   renderer->frame_active = true;
   return RN_OK;
 }
@@ -816,6 +944,9 @@ rn_result_t rn_end(struct rn_state_t *state) {
   if (rn_frame_skipped(state)) {
     state->damage->frame_target = NULL;
     renderer->frame_active = false;
+    if (renderer->atlas_pending)
+      _atlas_collect(renderer);
+
     return RN_OK;
   }
 
@@ -825,6 +956,9 @@ rn_result_t rn_end(struct rn_state_t *state) {
     state->damage->frame_target = NULL;
 
   renderer->frame_active = false;
+
+  if (renderer->atlas_pending)
+    _atlas_collect(renderer);
 
   return result == RN_OK ? end_result : result;
 }
@@ -924,102 +1058,100 @@ rn_result_t rn_image_atlas(struct rn_state_t *state, uint32_t width,
   struct rn_renderer_t     *renderer = &state->renderer;
   struct rn_backend_impl_t *backend = &state->backend;
 
-  if (!renderer->initialized || !renderer->atlas_layers ||
-      !renderer->atlas_scratch)
+  if (!renderer->initialized)
     return RN_ERROR_BAD_STATE;
 
-  /* Linesky uses uint16_t for its atlas and rectangle dimensions. */
-
-  if (RN_RENDERER_ATLAS_WIDTH > UINT16_MAX ||
-      RN_RENDERER_ATLAS_HEIGHT > UINT16_MAX)
-    return RN_ERROR_BAD_STATE;
-
-  if (width > RN_RENDERER_ATLAS_WIDTH || height > RN_RENDERER_ATLAS_HEIGHT ||
-      RN_RENDERER_ATLAS_PADDING > RN_RENDERER_ATLAS_WIDTH - width ||
-      RN_RENDERER_ATLAS_PADDING > RN_RENDERER_ATLAS_HEIGHT - height)
+  if (width > RN_RENDERER_ATLAS_WIDTH - RN_RENDERER_ATLAS_PADDING ||
+      height > RN_RENDERER_ATLAS_HEIGHT - RN_RENDERER_ATLAS_PADDING)
     return RN_ERROR_ATLAS_FULL;
 
-  const ls_vec2d padded_size = {
-      .x = (uint16_t)(width + RN_RENDERER_ATLAS_PADDING),
-      .y = (uint16_t)(height + RN_RENDERER_ATLAS_PADDING),
+  struct rn_atlas_rect_t rect = {
+      .width = width + RN_RENDERER_ATLAS_PADDING,
+      .height = height + RN_RENDERER_ATLAS_PADDING,
   };
+  uint32_t layer;
+  size_t   index;
+  if (!_atlas_find(renderer, &rect, &layer, &index)) {
+    /* cached glyphs from older frames can make room for regular images too */
+    for (struct rn_atlas_client_t *client = renderer->atlas_clients; client;
+         client = client->next)
+      client->reclaim(client);
 
-  for (uint32_t layer = 0; layer < RN_RENDERER_ATLAS_LAYERS; layer++) {
-    ls_atlas2d *atlas = &renderer->atlas_layers[layer];
-
-    if (!atlas->_init)
-      continue;
-
-    /*
-     * Copy the current skyline into reusable scratch memory.
-     * Only active nodes need to be copied.
-     */
-    memcpy(renderer->atlas_scratch, atlas->skyline,
-           sizeof(ls_vec2d) * atlas->_nskyline);
-
-    ls_atlas2d candidate = *atlas;
-    candidate.skyline = renderer->atlas_scratch;
-
-    float position_x = 0.0f;
-    float position_y = 0.0f;
-
-    if (!ls_atlas_push_rect(&candidate, &position_x, &position_y, padded_size))
-      continue;
-
-    const uint32_t atlas_x = (uint32_t)position_x;
-    const uint32_t atlas_y = (uint32_t)position_y;
-
-    const struct rn_texture_array_write_t write = {
-        .texture = renderer->atlas_texture,
-        .x = atlas_x,
-        .y = atlas_y,
-        .layer = layer,
-        .width = width,
-        .height = height,
-    };
-
-    rn_result_t result = backend->write_texture_array_layer(
-        backend->ctx, &write, rgba, byte_count);
-
-    if (result != RN_OK)
-      return result;
-
-    /*
-     * The GPU upload succeeded. Commit the candidate skyline
-     * to the real atlas.
-     */
-    memcpy(atlas->skyline, renderer->atlas_scratch,
-           sizeof(ls_vec2d) * candidate._nskyline);
-
-    atlas->_nskyline = candidate._nskyline;
-
-    *image = (struct rn_image_t){
-        .storage = RN_IMAGE_ATLAS,
-        .texture = renderer->atlas_texture,
-        .width = width,
-        .height = height,
-        .layer = layer,
-        .uv =
-            {
-                (float)atlas_x / RN_RENDERER_ATLAS_WIDTH,
-                (float)atlas_y / RN_RENDERER_ATLAS_HEIGHT,
-                (float)(atlas_x + width) / RN_RENDERER_ATLAS_WIDTH,
-                (float)(atlas_y + height) / RN_RENDERER_ATLAS_HEIGHT,
-            },
-    };
-
-    RN_TRACE(state->log,
-             "uploaded %ux%u RGBA8 image to atlas layer %u at (%u, %u)",
-             (unsigned)width, (unsigned)height, (unsigned)layer,
-             (unsigned)atlas_x, (unsigned)atlas_y);
-
-    return RN_OK;
+    if (!renderer->atlas_clients || !_atlas_find(renderer, &rect, &layer, &index))
+      return RN_ERROR_ATLAS_FULL;
   }
 
-  RN_TRACE(state->log, "texture atlas is full (%ux%u image)", (unsigned)width,
-           (unsigned)height);
+  struct rn_atlas_layer_t *atlas = &renderer->atlas_layers[layer];
+  RN_RENDERER_CHECK(_atlas_reserve(&state->allocator, atlas));
 
-  return RN_ERROR_ATLAS_FULL;
+  const uint32_t atlas_x = rect.x;
+  const uint32_t atlas_y = rect.y;
+  const struct rn_texture_array_write_t write = {
+      .texture = renderer->atlas_texture,
+      .x = atlas_x,
+      .y = atlas_y,
+      .layer = layer,
+      .width = width,
+      .height = height,
+  };
+
+  RN_RENDERER_CHECK(backend->write_texture_array_layer(backend->ctx, &write,
+                                                       rgba, byte_count));
+
+  _atlas_commit(atlas, index, rect);
+
+  *image = (struct rn_image_t){
+      .storage = RN_IMAGE_ATLAS,
+      .texture = renderer->atlas_texture,
+      .width = width,
+      .height = height,
+      .layer = layer,
+      .uv =
+          {
+              (float)atlas_x / RN_RENDERER_ATLAS_WIDTH,
+              (float)atlas_y / RN_RENDERER_ATLAS_HEIGHT,
+              (float)(atlas_x + width) / RN_RENDERER_ATLAS_WIDTH,
+              (float)(atlas_y + height) / RN_RENDERER_ATLAS_HEIGHT,
+          },
+  };
+
+  RN_TRACE(state->log,
+           "uploaded %ux%u RGBA8 image to atlas layer %u at (%u, %u)",
+           (unsigned)width, (unsigned)height, (unsigned)layer,
+           (unsigned)atlas_x, (unsigned)atlas_y);
+
+  return RN_OK;
+}
+
+void rn_atlas_release(struct rn_state_t *state, const struct rn_image_t *image,
+                      bool defer) {
+  struct rn_renderer_t *renderer = &state->renderer;
+  if (image->texture != renderer->atlas_texture ||
+      image->layer >= RN_RENDERER_ATLAS_LAYERS)
+    return;
+
+  struct rn_atlas_layer_t *atlas = &renderer->atlas_layers[image->layer];
+  for (size_t i = atlas->capacity - atlas->live_count; i < atlas->capacity;
+       i++) {
+    struct rn_atlas_rect_t *rect = &atlas->rects[i];
+    if (rect->pending ||
+        rect->width != image->width + RN_RENDERER_ATLAS_PADDING ||
+        rect->height != image->height + RN_RENDERER_ATLAS_PADDING ||
+        rect->x != image->uv[0] * RN_RENDERER_ATLAS_WIDTH ||
+        rect->y != image->uv[1] * RN_RENDERER_ATLAS_HEIGHT)
+      continue;
+
+    /* queued draws still need the old pixels until the frame is submitted */
+    if (defer) {
+      rect->pending = true;
+      atlas->pending = true;
+      renderer->atlas_pending = true;
+    } else {
+      _atlas_free(atlas, i);
+    }
+
+    return;
+  }
 }
 
 void rn_texture_release(struct rn_state_t *state, struct rn_image_t *image) {
@@ -1035,7 +1167,9 @@ void rn_texture_release(struct rn_state_t *state, struct rn_image_t *image) {
     state->backend.destroy_texture(state->backend.ctx, image->texture);
   }
 
-  /* Atlas allocations are retained until the whole renderer is destroyed. */
+  if (image->storage == RN_IMAGE_ATLAS)
+    rn_atlas_release(state, image, state->renderer.frame_active);
+
   image->texture = RN_INVALID_HANDLE;
 }
 

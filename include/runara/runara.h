@@ -243,7 +243,9 @@ rn_result_t rn_image_update(struct rn_state_t         *state,
 rn_result_t rn_image_atlas(struct rn_state_t *state, uint32_t width,
                            uint32_t height, const void *rgba, size_t byte_count,
                            struct rn_image_t *image);
-/* Destroy a texture. */
+/* Release an image. Atlas regions become available for reuse after the current
+ * frame ends, or immediately between frames. Release the original image once
+ * and discard any copies or cropped views of it. */
 void rn_texture_release(struct rn_state_t *state, struct rn_image_t *image);
 
 /* Begin drawing with Runara. */

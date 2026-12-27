@@ -192,8 +192,7 @@ struct rn_text_font_manager_t *rn_text_font_manager(struct rn_text_t *text);
  * Pass NULL to use the full canvas. */
 rn_result_t rn_text_set_clip(struct rn_text_t       *text,
                              const struct rn_rect_t *clip);
-/* Forget cached atlas locations so the text renderer can use another Runara
- * state. The previous state's atlas images stay owned by that state. */
+/* Release cached glyphs so the text renderer can use another Runara state. */
 void rn_text_detach_renderer(struct rn_text_t *text);
 /* Set the device pixel scale used for shaping and rasterization. Positions and
  * layout widths stay in logical pixels. Scale must be greater than zero. */
