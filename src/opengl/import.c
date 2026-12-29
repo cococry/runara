@@ -86,7 +86,8 @@ static bool _init(struct rn_gl_importer *renderer) {
       !glGetString(GL_VERSION))
     return false;
 
-  /* SHM needs only OpenGL. DMA-BUF support depends on this display and context.
+  /* SHM needs only OpenGL, while DMA-BUF support depends on this display and
+   * context.
    */
   if (!_egl_extension(display, "EGL_EXT_image_dma_buf_import"))
     return true;

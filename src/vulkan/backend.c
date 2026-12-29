@@ -147,6 +147,7 @@ struct rn_vk_stencil_target {
 };
 
 struct rn_vk_external_target {
+  VkDeviceMemory              memory;
   bool                        foreign;
   VkImage                     image;
   VkImageView                 view;
@@ -347,6 +348,8 @@ static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
                                VkExtent2D extent, VkRect2D *scissor);
 static struct rn_vk_external_target *
 _external_target(struct rn_vk_context *ctx, rn_vk_target_handle_t handle);
+static void        _destroy_external_target(struct rn_vk_context         *ctx,
+                                            struct rn_vk_external_target *target);
 static void        _destroy_external_targets(struct rn_vk_context *ctx);
 static rn_result_t _create_swapchain(struct rn_vk_context *ctx, uint32_t width,
                                      uint32_t height);
@@ -1468,20 +1471,30 @@ _external_target(struct rn_vk_context *ctx, rn_vk_target_handle_t handle) {
                                              : NULL;
 }
 
+static void _destroy_external_target(struct rn_vk_context         *ctx,
+                                     struct rn_vk_external_target *target) {
+  _destroy_stencil_target(ctx, &target->stencil);
+
+  if (target->framebuffer)
+    vkDestroyFramebuffer(ctx->device, target->framebuffer, NULL);
+
+  if (target->view)
+    vkDestroyImageView(ctx->device, target->view, NULL);
+
+  /* only DMA-BUF imports own the image behind the view */
+  if (target->memory) {
+    vkDestroyImage(ctx->device, target->image, NULL);
+    vkFreeMemory(ctx->device, target->memory, NULL);
+  }
+
+  memset(target, 0, sizeof(*target));
+}
+
 static void _destroy_external_targets(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
 
-  for (size_t i = 0; i < ctx->external_target_count; ++i) {
-    struct rn_vk_external_target *target = &ctx->external_targets[i];
-
-    _destroy_stencil_target(ctx, &target->stencil);
-
-    if (target->framebuffer)
-      vkDestroyFramebuffer(ctx->device, target->framebuffer, NULL);
-
-    if (target->view)
-      vkDestroyImageView(ctx->device, target->view, NULL);
-  }
+  for (size_t i = 0; i < ctx->external_target_count; i++)
+    _destroy_external_target(ctx, &ctx->external_targets[i]);
 
   if (ctx->external_targets)
     ctx->alloc->free(ctx->external_targets, ctx->alloc->ctx);
@@ -4874,7 +4887,7 @@ rn_vk_target_register(struct rn_state_t                         *state,
           },
   };
 
-  /* create image view for the target (using the externally-owned VkImage)*/
+  /* the same view works for a borrowed image and an imported DMA-BUF */
   VkResult status =
       vkCreateImageView(ctx->device, &view_info, NULL, &target.view);
 
@@ -5045,10 +5058,7 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
   if (result != RN_OK)
     return result;
 
-  _destroy_stencil_target(ctx, &target->stencil);
-  vkDestroyFramebuffer(ctx->device, target->framebuffer, NULL);
-  vkDestroyImageView(ctx->device, target->view, NULL);
-  memset(target, 0, sizeof(*target));
+  _destroy_external_target(ctx, target);
 
   if (ctx->active_target == handle)
     ctx->active_target = RN_VK_INVALID_TARGET;
@@ -5169,6 +5179,7 @@ rn_result_t rn_image_from_vk_image(struct rn_state_t *state, VkImage image,
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define RN_DRM_FORMAT_MOD_INVALID UINT64_C(0x00ffffffffffffff)
 #define RN_FOURCC(a, b, c, d)                                                  \
   ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) |              \
    ((uint32_t)(d) << 24))
@@ -6154,6 +6165,164 @@ rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t       *state,
   return _dmabuf_acquire(ctx, image->texture, acquire_fence_fd);
 }
 
+rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t                *state,
+                                     const struct rn_vk_dmabuf_desc_t *desc,
+                                     rn_vk_target_handle_t *out_target) {
+  RN_PROFILE_SCOPE();
+  struct rn_vk_context *ctx = _state_context(state);
+
+  if (!ctx || !desc || !out_target || !desc->width || !desc->height ||
+      !desc->plane_count || desc->plane_count > RN_VK_DMABUF_MAX_PLANES ||
+      desc->width > ctx->properties.limits.maxImageDimension2D ||
+      desc->height > ctx->properties.limits.maxImageDimension2D ||
+      desc->acquire_fence_fd != -1 ||
+      (desc->format != RN_FOURCC('X', 'R', '2', '4') &&
+       desc->format != RN_FOURCC('A', 'R', '2', '4')))
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->imports_only ||
+      ctx->swap_format != VK_FORMAT_B8G8R8A8_UNORM || ctx->frame_active ||
+      ctx->fatal)
+    return RN_ERROR_BAD_STATE;
+
+  if (!ctx->dmabuf_enabled || !ctx->fd_properties)
+    return RN_ERROR_BACKEND;
+
+  struct stat backing;
+  if (fstat(desc->planes[0].fd, &backing) < 0 || backing.st_size <= 0 ||
+      desc->modifier == RN_DRM_FORMAT_MOD_INVALID)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  VkSubresourceLayout planes[RN_VK_DMABUF_MAX_PLANES] = {0};
+
+  for (uint32_t i = 0; i < desc->plane_count; i++) {
+    struct stat plane;
+    if (i && (fstat(desc->planes[i].fd, &plane) < 0 ||
+              plane.st_ino != backing.st_ino || plane.st_dev != backing.st_dev))
+      return RN_ERROR_INVALID_ARGUMENT;
+
+    planes[i].offset = desc->planes[i].offset;
+    planes[i].rowPitch = desc->planes[i].stride;
+  }
+
+  VkImageDrmFormatModifierExplicitCreateInfoEXT modifier = {
+      .sType =
+          VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+      .drmFormatModifier = desc->modifier,
+      .drmFormatModifierPlaneCount = desc->plane_count,
+      .pPlaneLayouts = planes,
+  };
+  VkExternalMemoryImageCreateInfo external = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+      .pNext = &modifier,
+      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+  };
+  VkImageCreateInfo info = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .pNext = &external,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = VK_FORMAT_B8G8R8A8_UNORM,
+      .extent = {desc->width, desc->height, 1},
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+  };
+  VkImage        image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  rn_result_t    result =
+      _result(ctx, vkCreateImage(ctx->device, &info, NULL, &image),
+              "vkCreateImage(DMA-BUF target)");
+
+  if (result != RN_OK)
+    return result;
+
+  VkMemoryRequirements requirements;
+  vkGetImageMemoryRequirements(ctx->device, image, &requirements);
+  VkMemoryFdPropertiesKHR properties = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+  result =
+      _result(ctx,
+              ctx->fd_properties(ctx->device,
+                                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                                 desc->planes[0].fd, &properties),
+              "vkGetMemoryFdPropertiesKHR");
+
+  if (result != RN_OK)
+    goto fail;
+
+  uint32_t bits = requirements.memoryTypeBits & properties.memoryTypeBits;
+
+  if (!bits || (uint64_t)backing.st_size < requirements.size) {
+    result = RN_ERROR_INVALID_ARGUMENT;
+    goto fail;
+  }
+
+  /* vulkan takes the duplicate on successful allocation. */
+  int fd = fcntl(desc->planes[0].fd, F_DUPFD_CLOEXEC, 0);
+
+  if (fd < 0) {
+    result = RN_ERROR_BACKEND;
+    goto fail;
+  }
+
+  VkMemoryDedicatedAllocateInfo dedicated = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+      .image = image,
+  };
+  VkImportMemoryFdInfoKHR import = {
+      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+      .pNext = &dedicated,
+      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+      .fd = fd,
+  };
+  VkMemoryAllocateInfo allocation = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      .pNext = &import,
+      .allocationSize = backing.st_size,
+      .memoryTypeIndex = __builtin_ctz(bits),
+  };
+  result =
+      _result(ctx, vkAllocateMemory(ctx->device, &allocation, NULL, &memory),
+              "vkAllocateMemory(DMA-BUF target)");
+
+  if (result != RN_OK) {
+    close(fd);
+    goto fail;
+  }
+
+  result = _result(ctx, vkBindImageMemory(ctx->device, image, memory, 0),
+                   "vkBindImageMemory(DMA-BUF target)");
+
+  if (result != RN_OK)
+    goto fail;
+
+  const struct rn_vk_external_target_desc_t target = {
+      .image = image,
+      .format = info.format,
+      .width = desc->width,
+      .height = desc->height,
+      .foreign = true,
+  };
+  result = rn_vk_target_register(state, &target, out_target);
+
+  if (result != RN_OK)
+    goto fail;
+
+  ctx->external_targets[*out_target].memory = memory;
+  return RN_OK;
+
+fail:
+  vkDestroyImage(ctx->device, image, NULL);
+
+  if (memory)
+    vkFreeMemory(ctx->device, memory, NULL);
+
+  return result;
+}
+
 rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_vk_dmabuf_desc_t *desc,
                                     struct rn_image_t                *image) {
@@ -6305,6 +6474,16 @@ static void _dmabuf_close(struct rn_vk_texture *texture) {
   RN_PROFILE_SCOPE();
   (void)texture;
 }
+rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t *state,
+                                     const struct rn_vk_dmabuf_desc_t *desc,
+                                     rn_vk_target_handle_t *out_target) {
+  RN_PROFILE_SCOPE();
+  (void)state;
+  (void)desc;
+  (void)out_target;
+  return RN_ERROR_BACKEND;
+}
+
 rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
                                     const struct rn_vk_dmabuf_desc_t *desc,
                                     struct rn_image_t                *image) {

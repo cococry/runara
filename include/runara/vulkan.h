@@ -301,6 +301,25 @@ struct rn_vk_dmabuf_desc_t {
   enum rn_vk_chroma_location_t chroma_x, chroma_y;
 };
 
+/* Import a writable DMA-BUF as an external Vulkan render target.
+ * To use this, initialize your runara state with 
+ * rn_vk_init_options_t: 
+ *  .mode = RN_VK_TARGET_EXTERNAL,
+ *  .target = VK_FORMAT_B8G8R8A8_UNORM,
+ *  .enable_dmabuf_import = true. All planes must share one
+ *
+ * Also set desc->acquire_fence_fd = 1.
+ *
+ * Call between frames. Wait for the previous user of the buffer before
+ * selecting it with rn_vk_target_set(). 
+ *
+ * Runara owns the imported image and memory until rn_vk_target_unregister()
+ * or rn_state_fini(). Sampling options are ignored.
+ */
+rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t                *state,
+                                     const struct rn_vk_dmabuf_desc_t *desc,
+                                     rn_vk_target_handle_t *out_target);
+
 /* Return a borrowed DMABUF format table, valid until rn_state_fini.
  * An empty table means that DMA-BUF import is unavailable. */
 rn_result_t rn_vk_dmabuf_formats(struct rn_state_t                   *state,
