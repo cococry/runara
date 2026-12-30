@@ -303,7 +303,6 @@ rn_result_t rn_draw_rect(struct rn_state_t *state, struct rn_rect_t rect,
 /* Draw a rectangle with uniformly rounded corners. The radius is clamped
  * to half the shorter side. Custom atlas shaders must handle kind 3 with
  * center-relative UVs and the flat radius at location 6 (v_radius on GL). */
-#define RN_HAS_ROUNDED_RECT 1
 rn_result_t rn_draw_rect_rounded(struct rn_state_t *state, struct rn_rect_t rect,
                                  float radius, struct rn_color_t color);
 

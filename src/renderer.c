@@ -899,8 +899,6 @@ rn_result_t rn_draw_rect(struct rn_state_t *state, struct rn_rect_t rect,
 
 rn_result_t rn_draw_rect_rounded(struct rn_state_t *state, struct rn_rect_t rect,
                                  float radius, struct rn_color_t color) {
-  RN_PROFILE_SCOPE();
-
   if (!state)
     return RN_ERROR_INVALID_ARGUMENT;
 
