@@ -251,7 +251,7 @@ static rn_result_t      _text_location(struct rn_text_t     *text,
                                        rn_text_font_handle_t font, uint32_t index,
                                        struct rn_text_location_t *out);
 static struct rn_rect_t
-                   _text_glyph_rect(float scale, float x, float baseline,
+                   _text_glyph_rect(float scale, float x, float pixel_baseline,
                                     const struct rn_text_shaped_glyph_t *shaped,
                                     const struct rn_text_glyph_t        *glyph);
 static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
@@ -1730,13 +1730,12 @@ static rn_result_t _text_location(struct rn_text_t     *text,
 }
 
 static struct rn_rect_t
-_text_glyph_rect(float scale, float x, float baseline,
+_text_glyph_rect(float scale, float x, float pixel_baseline,
                  const struct rn_text_shaped_glyph_t *shaped,
                  const struct rn_text_glyph_t        *glyph) {
   return (struct rn_rect_t){
       (roundf((x + shaped->x_off) * scale) + glyph->bearing_x) / scale,
-      (roundf(baseline * scale) - roundf(shaped->y_off * scale) -
-       glyph->bearing_y) /
+      (pixel_baseline - roundf(shaped->y_off * scale) - glyph->bearing_y) /
           scale,
       glyph->width / scale,
       glyph->height / scale,
@@ -1758,6 +1757,8 @@ static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
   rn_text_font_handle_t raster;
   RN_TEXT_TRY(rn_text_font_at_size(text->fonts, shape->font,
                                    (uint32_t)fmax(1, scaled), &raster));
+
+  float pixel_baseline = roundf(baseline * text->scale);
   for (size_t i = 0; i < shape->count; i++) {
     const struct rn_text_shaped_glyph_t *shaped = &shape->glyphs[i];
     const struct rn_text_glyph_t        *glyph;
@@ -1771,17 +1772,20 @@ static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
 
     if (glyph->width && glyph->height) {
       struct rn_rect_t rect =
-          _text_glyph_rect(text->scale, x, baseline, shaped, glyph);
+          _text_glyph_rect(text->scale, x, pixel_baseline, shaped, glyph);
       float right = rect.x + rect.width, bottom = rect.y + rect.height;
       if (!_text_finite(rect.x) || !_text_finite(rect.y) ||
           !_text_finite(right) || !_text_finite(bottom))
         return RN_ERROR_OVERFLOW;
 
       if (*has_bounds) {
-        right = fmaxf(right, bounds->x + bounds->width);
-        bottom = fmaxf(bottom, bounds->y + bounds->height);
-        rect.x = fminf(rect.x, bounds->x);
-        rect.y = fminf(rect.y, bounds->y);
+        /* both boxes are finite, so just compare their edges */
+        float x2 = bounds->x + bounds->width;
+        float y2 = bounds->y + bounds->height;
+        right = right > x2 ? right : x2;
+        bottom = bottom > y2 ? bottom : y2;
+        rect.x = rect.x < bounds->x ? rect.x : bounds->x;
+        rect.y = rect.y < bounds->y ? rect.y : bounds->y;
         rect.width = right - rect.x;
         rect.height = bottom - rect.y;
         if (!_text_finite(rect.width) || !_text_finite(rect.height))
@@ -1816,6 +1820,8 @@ _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
   rn_text_font_handle_t raster;
   RN_TEXT_TRY(rn_text_font_at_size(text->fonts, shape->font,
                                    (uint32_t)fmax(1, scaled), &raster));
+
+  float             pixel_baseline = roundf(baseline * text->scale);
   float             margin = size * 2.0f;
   struct rn_color_t color =
       shape->colored ? (struct rn_color_t){1, 1, 1, 1} : text->color;
@@ -1834,12 +1840,16 @@ _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
     const struct rn_text_glyph_t *glyph = location.glyph;
     if (glyph->width && glyph->height) {
       struct rn_rect_t rect =
-          _text_glyph_rect(text->scale, x, baseline, shaped, glyph);
-      /* crop UVs with the quad so the high-level renderer can draw clipped text
-       */
-      float left = fmaxf(rect.x, clip.x), top = fmaxf(rect.y, clip.y);
-      float right = fminf(rect.x + rect.width, clip.x + clip.width);
-      float bottom = fminf(rect.y + rect.height, clip.y + clip.height);
+          _text_glyph_rect(text->scale, x, pixel_baseline, shaped, glyph);
+      /* crop the UVs with the quad so partially visible glyphs stay aligned */
+      float left = rect.x > clip.x ? rect.x : clip.x;
+      float top = rect.y > clip.y ? rect.y : clip.y;
+      float right = rect.x + rect.width, bottom = rect.y + rect.height;
+      if (right > clip.x + clip.width)
+        right = clip.x + clip.width;
+      if (bottom > clip.y + clip.height)
+        bottom = clip.y + clip.height;
+
       if (left < right && top < bottom) {
         /* keep the original padded region in the cache so we can free it */
         struct rn_image_t image = location.image;
