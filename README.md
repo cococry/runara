@@ -1,4 +1,4 @@
-<img align="left" style="width:100px" src="https://github.com/cococry/runara/blob/master/branding/logo.png" width="100px">
+<img align="left" style="width:100px" src="https://github.com/cococry/runara/blob/master/branding/logo.svg" width="100px">
 
 **Runara is a simple, well documented, bloatless 2D rendering library**
 
