@@ -41,6 +41,7 @@
 #endif
 
 #define RN_TEXT_RECENT_GLYPHS 128
+#define RN_TEXT_RECENT_LAYOUTS 128
 
 #define RN_TEXT_TRY(expression)                                                \
   do {                                                                         \
@@ -155,7 +156,8 @@ struct rn_text_t {
     uint64_t                  key;
     struct rn_text_location_t value;
   }                 *locations;
-  uint32_t           recent[RN_TEXT_RECENT_GLYPHS];
+  uint8_t            recent_layouts[RN_TEXT_RECENT_LAYOUTS];
+  uint32_t           recent_glyphs[RN_TEXT_RECENT_GLYPHS];
   bool               has_clip;
   struct rn_rect_t   clip;
 };
@@ -165,6 +167,7 @@ static void  _text_cache_unlink(struct rn_text_cache_t       *cache,
                                 struct rn_text_cache_entry_t *entry);
 static void  _text_cache_front(struct rn_text_cache_t       *cache,
                                struct rn_text_cache_entry_t *entry);
+static void *_text_cache_touch(struct rn_text_cache_t *cache, ptrdiff_t index);
 static void *_text_cache_get(struct rn_text_cache_t *cache, const char *key);
 static void  _text_cache_remove(struct rn_text_cache_t       *cache,
                                 struct rn_text_cache_entry_t *entry);
@@ -242,7 +245,7 @@ static rn_result_t
 static struct rn_rect_t _text_clip(const struct rn_text_t  *text,
                                    const struct rn_state_t *state);
 static void _text_reclaim(struct rn_atlas_client_t *client);
-static ptrdiff_t        _text_recent(struct rn_text_t *text, uint64_t key);
+static ptrdiff_t _text_recent_glyph(struct rn_text_t *text, uint64_t key);
 static rn_result_t      _text_location(struct rn_text_t     *text,
                                        struct rn_state_t    *state,
                                        rn_text_font_handle_t font, uint32_t index,
@@ -312,8 +315,7 @@ static void _text_cache_front(struct rn_text_cache_t       *cache,
   cache->first = entry;
 }
 
-static void *_text_cache_get(struct rn_text_cache_t *cache, const char *key) {
-  ptrdiff_t index = shgeti(cache->map, key);
+static void *_text_cache_touch(struct rn_text_cache_t *cache, ptrdiff_t index) {
   if (index < 0)
     return NULL;
 
@@ -325,6 +327,10 @@ static void *_text_cache_get(struct rn_text_cache_t *cache, const char *key) {
   }
 
   return entry->value;
+}
+
+static void *_text_cache_get(struct rn_text_cache_t *cache, const char *key) {
+  return _text_cache_touch(cache, shgeti(cache->map, key));
 }
 
 static void _text_cache_remove(struct rn_text_cache_t       *cache,
@@ -1648,8 +1654,8 @@ static void _text_reclaim(struct rn_atlas_client_t *client) {
 
 /* remember a few common glyphs. atlas reclamation can move or evict an
  * entry, so always check its index and full font/glyph key before reuse. */
-static ptrdiff_t _text_recent(struct rn_text_t *text, uint64_t key) {
-  uint32_t i = text->recent[key % RN_TEXT_RECENT_GLYPHS];
+static ptrdiff_t _text_recent_glyph(struct rn_text_t *text, uint64_t key) {
+  uint32_t i = text->recent_glyphs[key % RN_TEXT_RECENT_GLYPHS];
   if (i < (size_t)hmlen(text->locations) && text->locations[i].key == key)
     return (ptrdiff_t)i;
 
@@ -1661,11 +1667,11 @@ static rn_result_t _text_location(struct rn_text_t     *text,
                                   rn_text_font_handle_t font, uint32_t index,
                                   struct rn_text_location_t *out) {
   uint64_t  key = (uint64_t)font << 32 | index;
-  ptrdiff_t found = _text_recent(text, key);
+  ptrdiff_t found = _text_recent_glyph(text, key);
   if (found < 0) {
     found = hmgeti(text->locations, key);
     if (found >= 0)
-      text->recent[key % RN_TEXT_RECENT_GLYPHS] = (uint32_t)found;
+      text->recent_glyphs[key % RN_TEXT_RECENT_GLYPHS] = (uint32_t)found;
   }
 
   if (found >= 0) {
@@ -1756,7 +1762,7 @@ static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
     const struct rn_text_shaped_glyph_t *shaped = &shape->glyphs[i];
     const struct rn_text_glyph_t        *glyph;
     uint64_t  key = (uint64_t)raster << 32 | shaped->glyph_idx;
-    ptrdiff_t found = _text_recent(text, key);
+    ptrdiff_t found = _text_recent_glyph(text, key);
     if (found >= 0)
       glyph = text->locations[found].value.glyph;
     else
@@ -2214,11 +2220,28 @@ rn_result_t rn_text_preserved_layout(struct rn_text_t *text, const char *value,
   /* a changing container width often leaves every line intact. keep one
    * entry for all widths that fit both the prefix advances and final rows. */
   RN_TEXT_TRY(_text_key(text, font, 0, 1, value, length));
-  struct rn_text_preserved_layout_t *layout =
-      _text_cache_get(&text->preserved, text->key);
+
+  /* repeated labels often differ only at the end. use a few bytes to
+   * predict the map slot, then check the whole key in case it moved. */
+  uint32_t suffix = 0;
+  if (length >= sizeof(suffix))
+    memcpy(&suffix, value + length - sizeof(suffix), sizeof(suffix));
+
+  size_t slot =
+      ((suffix * 2654435761u) >> 24) ^ length ^ font ^ (uint8_t)value[0];
+  uint8_t *hint = &text->recent_layouts[slot % RN_TEXT_RECENT_LAYOUTS];
+  struct rn_text_cache_t *cache = &text->preserved;
+  ptrdiff_t index = *hint;
+  if (index >= shlen(cache->map) || strcmp(cache->map[index].key, text->key)) {
+    index = shgeti(cache->map, text->key);
+    if (index >= 0)
+      *hint = (uint8_t)index;
+  }
+
+  struct rn_text_preserved_layout_t *layout = _text_cache_touch(cache, index);
   if (!layout || width < layout->unwrapped_width) {
     RN_TEXT_TRY(_text_key(text, font, bits, 0, value, length));
-    layout = _text_cache_get(&text->preserved, text->key);
+    layout = _text_cache_get(cache, text->key);
   }
 
   if (layout) {
