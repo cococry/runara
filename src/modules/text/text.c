@@ -445,7 +445,20 @@ static rn_result_t _text_key(struct rn_text_t *text, uint32_t font, uint32_t a,
     text->key_capacity = capacity;
   }
 
-  int prefix = snprintf(text->key, capacity, "%u:%u:%u:", font, a, b);
+  /* most lookups use a small font id and two zeros. write each number
+   * least significant digit first so we can build the key in one pass. */
+  const uint32_t fields[] = {font, a, b};
+  size_t         prefix = 0;
+  for (size_t i = 0; i < 3; i++) {
+    uint32_t n = fields[i];
+    do {
+      text->key[prefix++] = (char)('0' + n % 10);
+      n /= 10;
+    } while (n);
+
+    text->key[prefix++] = ':';
+  }
+
   memcpy(text->key + prefix, value, length);
   text->key[prefix + length] = 0;
   return RN_OK;
@@ -2534,8 +2547,13 @@ rn_text_render_preserved(struct rn_text_t *text, struct rn_state_t *state,
 
   RN_TEXT_TRY(_text_render_state(text, state));
   struct rn_rect_t clip = _text_clip(text, state);
-  float            height = layout->metrics.line_height;
-  size_t           first, last;
+  /* the bounding box of disjoint repairs can span many untouched labels */
+  if (state->damage && state->damage->partial &&
+      !rn_damage_intersects(state, clip))
+    return RN_OK;
+
+  float  height = layout->metrics.line_height;
+  size_t first, last;
   _text_visible(&layout->metrics, y, clip.y, clip.y + clip.height, false,
                 &first, &last);
   for (size_t i = first; i < last; i++) {
