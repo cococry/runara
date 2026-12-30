@@ -1671,7 +1671,11 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
   if (!extent.width || !extent.height)
     return RN_ERROR_BAD_STATE;
 
-  uint32_t image_count = capabilities.minImageCount + 1;
+  /* immediate presentation does not need an extra image to queue for vsync.
+   * reusing images sooner keeps fewer stale frames in the repair region, so we use minImageCount. */
+  uint32_t image_count = capabilities.minImageCount;
+  if (!ctx->damage_state || present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR)
+    image_count++;
 
   if (capabilities.maxImageCount && image_count > capabilities.maxImageCount)
     image_count = capabilities.maxImageCount;
