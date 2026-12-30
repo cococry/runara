@@ -23,6 +23,7 @@
 
 #include "src/internal.h"
 #include "src/log.h"
+#include <math.h>
 #include <stdlib.h>
 
 #include <stddef.h>
@@ -879,6 +880,32 @@ rn_result_t rn_draw_rect(struct rn_state_t *state, struct rn_rect_t rect,
       .color = {color.r, color.g, color.b, color.a},
       .uv = {0.0f, 0.0f, 1.0f, 1.0f},
       .params = {0.0f, 0.0f, 0.0f, 0.0f},
+  };
+
+  return _submit_instance(state, &instance, renderer->atlas_pipeline,
+                          renderer->atlas_texture, false);
+}
+
+rn_result_t rn_draw_rounded_rect(struct rn_state_t *state, struct rn_rect_t rect,
+                                 float radius, struct rn_color_t color) {
+  RN_PROFILE_SCOPE();
+
+  if (!state)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  float x = 0.5f * rect.width, y = 0.5f * rect.height;
+  radius = fminf(radius, fminf(x, y));
+  if (radius <= 0)
+    return rn_draw_rect(state, rect, color);
+
+  /* use the atlas pipeline so labels and backgrounds stay in painter order
+   * without switching pipelines or binding a placeholder texture. */
+  struct rn_renderer_t *renderer = &state->renderer;
+  struct rn_quad_instance_t instance = {
+      .rect = {rect.x, rect.y, rect.width, rect.height},
+      .color = {color.r, color.g, color.b, color.a},
+      .uv = {-x, -y, x, y},
+      .params = {radius, 0.0f, 0.0f, 3.0f},
   };
 
   return _submit_instance(state, &instance, renderer->atlas_pipeline,

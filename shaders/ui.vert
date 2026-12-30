@@ -15,6 +15,7 @@ layout(location = 2) flat out int v_layer;
 layout(location = 3) flat out int v_kind;
 layout(location = 4) flat out int v_slot;
 layout(location = 5) flat out vec4 v_rect;
+layout(location = 6) flat out float v_radius;
 
 void main() {
   vec2 position = i_rect.xy + a_local_pos * i_rect.zw;
@@ -29,4 +30,5 @@ void main() {
   v_kind = int(i_params.w + 0.5);
   v_slot = int(i_params.x + 0.5);
   v_rect = i_rect;
+  v_radius = i_params.x;
 }
