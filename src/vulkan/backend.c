@@ -4297,7 +4297,8 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
   *impl = _rn_vk_dispatch;
   impl->ctx = ctx;
   impl->texture_slots = ctx->texture_slots;
-  impl->batch_partial_clear = ctx->mode == RN_VK_TARGET_MANAGED && !frag_atlas &&
+  impl->batch_partial_clear = ctx->swap_format == VK_FORMAT_B8G8R8A8_UNORM &&
+                              !frag_atlas &&
                               !options->shader_fragment_atlas_spirv.code;
 
   _VK_TRACE(log, "Vulkan 1.0 backend ready (GPU=%s, mode=%s)",
