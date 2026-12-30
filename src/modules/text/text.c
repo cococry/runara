@@ -128,7 +128,8 @@ struct rn_text_preserved_layout_t {
   struct rn_text_preserved_row_t *rows;
   struct rn_rect_t                exact_bounds;
   float                           exact_x, exact_y, exact_scale;
-  bool                            exact_valid;
+  bool                            exact_valid, wrapped;
+  float                           unwrapped_width;
 };
 
 struct rn_text_location_t {
@@ -1485,6 +1486,9 @@ _text_preserved_paragraph(struct rn_text_t                  *text,
 
       offset += count;
       arrput(stops, x);
+      /* the first grapheme always fits, even in a zero-width row */
+      if (g > 1)
+        layout->unwrapped_width = fmaxf(layout->unwrapped_width, x);
     }
   }
 
@@ -1557,6 +1561,9 @@ _text_preserved_paragraph(struct rn_text_t                  *text,
           arrput(row.tabs, byte - start);
       }
 
+      if (last > visible + 1)
+        layout->unwrapped_width = fmaxf(layout->unwrapped_width, advance);
+
       arrput(layout->rows, row);
       layout->metrics.width = fmaxf(layout->metrics.width, advance);
       break;
@@ -1565,6 +1572,8 @@ _text_preserved_paragraph(struct rn_text_t                  *text,
     if (result != RN_OK || last + 1 == (size_t)arrlen(graphemes))
       break;
 
+    /* a soft wrap makes the layout specific to this width */
+    layout->wrapped = true;
     first = last;
   }
 
@@ -2163,9 +2172,16 @@ rn_result_t rn_text_preserved_layout(struct rn_text_t *text, const char *value,
   size_t   length = strlen(value);
   uint32_t bits;
   memcpy(&bits, &width, sizeof(bits));
-  RN_TEXT_TRY(_text_key(text, font, bits, 0, value, length));
+  /* a changing container width often leaves every line intact. keep one
+   * entry for all widths that fit both the prefix advances and final rows. */
+  RN_TEXT_TRY(_text_key(text, font, 0, 1, value, length));
   struct rn_text_preserved_layout_t *layout =
       _text_cache_get(&text->preserved, text->key);
+  if (!layout || width < layout->unwrapped_width) {
+    RN_TEXT_TRY(_text_key(text, font, bits, 0, value, length));
+    layout = _text_cache_get(&text->preserved, text->key);
+  }
+
   if (layout) {
     layout->references++;
     *out = layout;
@@ -2195,8 +2211,10 @@ rn_result_t rn_text_preserved_layout(struct rn_text_t *text, const char *value,
   layout->metrics.line_count = (size_t)arrlen(layout->rows);
   layout->metrics.height =
       layout->metrics.line_count * layout->metrics.line_height;
-  if (result == RN_OK)
-    result = _text_key(text, font, bits, 0, value, length);
+  if (result == RN_OK) {
+    result = layout->wrapped ? _text_key(text, font, bits, 0, value, length)
+                             : _text_key(text, font, 0, 1, value, length);
+  }
 
   if (result == RN_OK)
     result = _text_cache_put(&text->preserved, text->key, layout);
