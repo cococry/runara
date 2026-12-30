@@ -89,6 +89,8 @@ struct rn_renderer_t {
   uint32_t                   instance_count;
   uint32_t                   batch_count;
   struct rn_box_u32_t        canvas;
+  struct rn_color_t          clear;
+  bool                       custom_atlas;
   bool                       frame_active;
   bool                       initialized;
 

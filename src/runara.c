@@ -255,6 +255,7 @@ struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
     return NULL;
   }
 
+  state->renderer.custom_atlas = options->shader_fragment_atlas_src != NULL;
   state->renderer_init = true;
 
   RN_INFO(state->log, "Runara initialized successfully");

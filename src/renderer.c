@@ -277,6 +277,7 @@ static rn_result_t _flush(struct rn_state_t *state) {
   }
 
   queue->used++;
+  renderer->clear.a = 0;
   renderer->instance_count = 0;
   renderer->batch_count = 0;
   return RN_OK;
@@ -819,6 +820,7 @@ rn_result_t rn_begin(struct rn_state_t *state) {
 
   struct rn_instance_queue_t *queue = (void *)renderer->instances;
   queue->used = 0;
+  renderer->clear.a = 0;
   renderer->instance_count = 0;
   renderer->batch_count = 0;
   renderer->frame_number++;
@@ -842,6 +844,8 @@ rn_result_t rn_clear_color(struct rn_state_t *state, struct rn_color_t color) {
     return RN_OK;
 
   RN_RENDERER_CHECK(backend->clear_color(backend->ctx, color));
+  if (!renderer->custom_atlas)
+    renderer->clear = color;
 
   return RN_OK;
 }
@@ -862,6 +866,7 @@ rn_result_t rn_clear_color_buffer(struct rn_state_t *state) {
     return RN_OK;
 
   RN_RENDERER_CHECK(backend->clear_color_buffer(backend->ctx));
+  renderer->clear.a = 0;
 
   return RN_OK;
 }
@@ -874,6 +879,12 @@ rn_result_t rn_draw_rect(struct rn_state_t *state, struct rn_rect_t rect,
     return RN_ERROR_INVALID_ARGUMENT;
 
   struct rn_renderer_t *renderer = &state->renderer;
+
+  /* skip opaque backgrounds already painted by the clear */
+  if (!renderer->instance_count && renderer->frame_active &&
+      renderer->clear.a == 1 && color.a == 1 && color.r == renderer->clear.r &&
+      color.g == renderer->clear.g && color.b == renderer->clear.b)
+    return RN_OK;
 
   struct rn_quad_instance_t instance = {
       .rect = {rect.x, rect.y, rect.width, rect.height},
