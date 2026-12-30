@@ -23,6 +23,9 @@ ligatures via text shaping, **multi-level caching** & more. The text engine is a
 - Ability to supply [custom shaders](https://github.com/cococry/runara/blob/master/examples/custom-shader-gl.c)
 - Sophisticated but optional [text subsystem](https://github.com/cococry/runara/tree/master/src/modules/text)
 - Opt-in [partial/damage-driven rendering](https://github.com/cococry/runara/blob/master/examples/damage-gl.c) & presentation that is display platform agnostic
+- Functionality to import external DMA-BUF and SHM buffers and render them directly with the engine
+- DMA-BUF/SHM buffer importing for OpenGL and Vulkan with support for many formats and modifiers
+- High performance builtin rounded corner rendering
 - [Documentation](https://www.librunara.dev/docs/)
 
 ## Example using GLFW & OpenGL
