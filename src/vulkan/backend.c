@@ -1175,7 +1175,8 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
 static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
                                        VkFormat stencil, VkRenderPass *out) {
   RN_PROFILE_SCOPE();
-  /* we transition swapchain images ourselves around the pass. */
+  /* we transition swapchain images ourselves and keep borrowed images in
+   * the layout used for the ownership transfer throughout the pass. */
   const bool managed = ctx->mode == RN_VK_TARGET_MANAGED;
   const VkImageLayout layout = managed ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                                        : VK_IMAGE_LAYOUT_GENERAL;
@@ -1206,7 +1207,7 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
 
   const VkAttachmentReference color = {
       .attachment = 0,
-      .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      .layout = layout,
   };
 
   const VkAttachmentReference mask = {
@@ -1225,24 +1226,14 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
   const VkPipelineStageFlags tests =
       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-  const VkSubpassDependency dependencies[] = {
-      {
-          .srcSubpass = VK_SUBPASS_EXTERNAL,
-          .dstSubpass = 0,
-          .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-          .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-          .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      },
-      {
-          .srcSubpass = VK_SUBPASS_EXTERNAL,
-          .dstSubpass = 0,
-          .srcStageMask = tests,
-          .dstStageMask = tests,
-          .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-          .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-      },
+  const VkSubpassDependency stencil_dependency = {
+      .srcSubpass = VK_SUBPASS_EXTERNAL,
+      .dstSubpass = 0,
+      .srcStageMask = tests,
+      .dstStageMask = tests,
+      .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
   };
 
   const VkRenderPassCreateInfo info = {
@@ -1251,8 +1242,8 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
       .pAttachments = attachments,
       .subpassCount = 1,
       .pSubpasses = &subpass,
-      .dependencyCount = (managed ? 0u : 1u) + masked,
-      .pDependencies = managed ? dependencies + 1 : dependencies,
+      .dependencyCount = masked ? 1 : 0,
+      .pDependencies = masked ? &stencil_dependency : NULL,
   };
 
   return _result(ctx, vkCreateRenderPass(ctx->device, &info, NULL, out),
