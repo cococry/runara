@@ -40,6 +40,8 @@
 #define STBDS_ADDRESSOF(typevar, value) ((__typeof__(typevar)[1]){value})
 #endif
 
+#define RN_TEXT_RECENT_GLYPHS 128
+
 #define RN_TEXT_TRY(expression)                                                \
   do {                                                                         \
     rn_result_t status_ = (expression);                                        \
@@ -153,6 +155,7 @@ struct rn_text_t {
     uint64_t                  key;
     struct rn_text_location_t value;
   }                 *locations;
+  uint32_t           recent[RN_TEXT_RECENT_GLYPHS];
   bool               has_clip;
   struct rn_rect_t   clip;
 };
@@ -239,6 +242,7 @@ static rn_result_t
 static struct rn_rect_t _text_clip(const struct rn_text_t  *text,
                                    const struct rn_state_t *state);
 static void _text_reclaim(struct rn_atlas_client_t *client);
+static ptrdiff_t        _text_recent(struct rn_text_t *text, uint64_t key);
 static rn_result_t      _text_location(struct rn_text_t     *text,
                                        struct rn_state_t    *state,
                                        rn_text_font_handle_t font, uint32_t index,
@@ -1642,12 +1646,28 @@ static void _text_reclaim(struct rn_atlas_client_t *client) {
   }
 }
 
+/* remember a few common glyphs. atlas reclamation can move or evict an
+ * entry, so always check its index and full font/glyph key before reuse. */
+static ptrdiff_t _text_recent(struct rn_text_t *text, uint64_t key) {
+  uint32_t i = text->recent[key % RN_TEXT_RECENT_GLYPHS];
+  if (i < (size_t)hmlen(text->locations) && text->locations[i].key == key)
+    return (ptrdiff_t)i;
+
+  return -1;
+}
+
 static rn_result_t _text_location(struct rn_text_t     *text,
                                   struct rn_state_t    *state,
                                   rn_text_font_handle_t font, uint32_t index,
                                   struct rn_text_location_t *out) {
   uint64_t  key = (uint64_t)font << 32 | index;
-  ptrdiff_t found = hmgeti(text->locations, key);
+  ptrdiff_t found = _text_recent(text, key);
+  if (found < 0) {
+    found = hmgeti(text->locations, key);
+    if (found >= 0)
+      text->recent[key % RN_TEXT_RECENT_GLYPHS] = (uint32_t)found;
+  }
+
   if (found >= 0) {
     text->locations[found].value.frame = state->renderer.frame_number;
     *out = text->locations[found].value;
@@ -1735,8 +1755,14 @@ static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
   for (size_t i = 0; i < shape->count; i++) {
     const struct rn_text_shaped_glyph_t *shaped = &shape->glyphs[i];
     const struct rn_text_glyph_t        *glyph;
-    RN_TEXT_TRY(rn_text_font_get_or_load_glyph(text->fonts, raster,
-                                               shaped->glyph_idx, &glyph));
+    uint64_t  key = (uint64_t)raster << 32 | shaped->glyph_idx;
+    ptrdiff_t found = _text_recent(text, key);
+    if (found >= 0)
+      glyph = text->locations[found].value.glyph;
+    else
+      RN_TEXT_TRY(rn_text_font_get_or_load_glyph(text->fonts, raster,
+                                                 shaped->glyph_idx, &glyph));
+
     if (glyph->width && glyph->height) {
       struct rn_rect_t rect =
           _text_glyph_rect(text->scale, x, baseline, shaped, glyph);
