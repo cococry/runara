@@ -160,6 +160,7 @@ struct rn_vk_external_target {
 };
 
 struct rn_vk_swap_image {
+  VkImage                     image;
   VkImageView                 view;
   VkFramebuffer               framebuffer;
   VkSemaphore                 render_done;
@@ -343,6 +344,8 @@ static VkRect2D    _damage_rect(struct rn_damage_box_t box);
 static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
                             uint32_t width, uint32_t height, VkExtent2D extent,
                             uint64_t submission, bool prepared);
+static void _transition_swap_image(struct rn_vk_context *ctx, VkCommandBuffer cmd,
+                                   bool present);
 static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
                                VkFramebuffer framebuffer, VkFramebuffer stencil,
                                VkExtent2D extent, VkRect2D *scissor);
@@ -1172,11 +1175,10 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
 static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
                                        VkFormat stencil, VkRenderPass *out) {
   RN_PROFILE_SCOPE();
-  /* simply creates a render pass with the specified format.
-   * VK_IMAGE_LAYOUT_PRESENT_SRC_KHR is used for managed mode. */
-  const VkImageLayout final_layout = ctx->mode == RN_VK_TARGET_MANAGED
-                                         ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
-                                         : VK_IMAGE_LAYOUT_GENERAL;
+  /* we transition swapchain images ourselves around the pass. */
+  const bool managed = ctx->mode == RN_VK_TARGET_MANAGED;
+  const VkImageLayout layout = managed ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                       : VK_IMAGE_LAYOUT_GENERAL;
 
   const VkAttachmentDescription attachments[] = {
       {
@@ -1187,10 +1189,8 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
           .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
           .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
           .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-          .initialLayout = load || ctx->mode == RN_VK_TARGET_EXTERNAL
-                               ? final_layout
-                               : VK_IMAGE_LAYOUT_UNDEFINED,
-          .finalLayout = final_layout,
+          .initialLayout = layout,
+          .finalLayout = layout,
       },
       {
           .format = stencil,
@@ -1251,8 +1251,8 @@ static rn_result_t _create_render_pass(struct rn_vk_context *ctx, bool load,
       .pAttachments = attachments,
       .subpassCount = 1,
       .pSubpasses = &subpass,
-      .dependencyCount = masked ? 2 : 1,
-      .pDependencies = dependencies,
+      .dependencyCount = (managed ? 0u : 1u) + masked,
+      .pDependencies = managed ? dependencies + 1 : dependencies,
   };
 
   return _result(ctx, vkCreateRenderPass(ctx->device, &info, NULL, out),
@@ -1411,6 +1411,37 @@ static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
   ctx->damage.bounds = _damage_rect(damage->repair.bounds);
 }
 
+static void _transition_swap_image(struct rn_vk_context *ctx, VkCommandBuffer cmd,
+                                   bool present) {
+  const struct rn_vk_managed_surface_t *surface = ctx->current_surface;
+  const VkImageLayout color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  const VkImageLayout previous = ctx->damage.rects
+                                     ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                                     : VK_IMAGE_LAYOUT_UNDEFINED;
+  const VkImageMemoryBarrier barrier = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .srcAccessMask = present ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0,
+      .dstAccessMask = present ? 0 : VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      .oldLayout = present ? color : previous,
+      .newLayout = present ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : color,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = surface->swap_images[surface->image_index].image,
+      .subresourceRange = {
+          .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+          .levelCount = 1,
+          .layerCount = 1,
+      },
+  };
+
+  /* match the acquire wait so earlier stages can run before the image is ready. */
+  const VkPipelineStageFlags output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  vkCmdPipelineBarrier(cmd, output,
+                       present ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : output,
+                       0, 0, NULL, 0, NULL, 1, &barrier);
+}
+
 static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
                                VkFramebuffer framebuffer, VkFramebuffer stencil,
                                VkExtent2D extent, VkRect2D *scissor) {
@@ -1449,6 +1480,10 @@ static void _begin_output_pass(struct rn_vk_context *ctx, VkCommandBuffer cmd,
       .clearValueCount = ctx->stencil_active ? 2 : 0,
       .pClearValues = clears,
   };
+
+  if (ctx->mode == RN_VK_TARGET_MANAGED)
+    _transition_swap_image(ctx, cmd, false);
+
   vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
 
   if (ctx->stencil_active) {
@@ -1772,6 +1807,7 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
 
   for (uint32_t i = 0; i < image_count; ++i) {
     struct rn_vk_swap_image *target = &surface->swap_images[i];
+    target->image = images[i];
 
     const VkImageViewCreateInfo view_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -2380,6 +2416,9 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
   struct rn_vk_external_target *target = NULL;
 
   vkCmdEndRenderPass(ctx->command_buffer);
+  if (ctx->mode == RN_VK_TARGET_MANAGED)
+    _transition_swap_image(ctx, ctx->command_buffer, true);
+
   _dmabuf_release_commands(ctx, ctx->command_buffer);
 
   if (ctx->mode == RN_VK_TARGET_EXTERNAL) {
