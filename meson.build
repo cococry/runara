@@ -1,7 +1,7 @@
 project(
   'runara',
   'c',
-  version: '5.10.2',
+  version: '5.11.1',
   meson_version: '>= 1.2.0',
   default_options: [
     'default_library=shared',
