@@ -147,6 +147,12 @@ struct rn_init_options_t {
    *
    * If you want to minimize draw calls, enable this. */
   bool stencil_only_damage;
+
+  /* Optional. OpenGL calls gl_prepare_frame with gl_prepare_user during
+   * rn_begin(), after computing the repair region. So you can use it to skip 
+   * things like texture importing at prepare time before rendering. */
+  void (*gl_prepare_frame)(void *user);
+  void *gl_prepare_user;
 };
 
 struct rn_rect_t {
@@ -250,6 +256,12 @@ void rn_texture_release(struct rn_state_t *state, struct rn_image_t *image);
 
 /* Begin drawing with Runara. */
 rn_result_t rn_begin(struct rn_state_t *state);
+
+/* Cancel the frame from inside gl_prepare_frame or Vulkan's prepare_frame callback.
+ * Pass an error in error and return from the callback. rn_begin() returns the error
+ * without presenting the frame. Do not call rn_end() in this case.
+ * RN_OK and calls outside preparation have no effect. */
+void rn_cancel_prepare(struct rn_state_t *state, rn_result_t error);
 
 /* Supplies changes since the last presentation for the selected target. The
  * rectangle storage remains valid through rn_begin. NULL requests a full

@@ -367,8 +367,9 @@ static struct rn_vk_texture  *_texture(struct rn_vk_context *ctx,
 static struct rn_vk_pipeline *_pipeline(struct rn_vk_context *ctx,
                                         rn_pipeline_handle_t  handle);
 
-static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
-                                uint32_t width, uint32_t height);
+static rn_result_t _cancel_frame(struct rn_vk_context *ctx, rn_result_t error);
+static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
+                                uint32_t y, uint32_t width, uint32_t height);
 static rn_result_t _clear_color(void *backend_ctx, rn_color_t color);
 static rn_result_t _clear_color_buffer(void *backend_ctx);
 static rn_result_t _end_frame(void *backend_ctx, bool valid);
@@ -2077,10 +2078,40 @@ static rn_result_t _export_frame_render_fence(struct rn_vk_context *ctx,
   return result;
 }
 
-static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
-                                uint32_t width, uint32_t height) {
+static rn_result_t _cancel_frame(struct rn_vk_context *ctx, rn_result_t error) {
+  _dmabuf_release_pending(ctx);
+  if (ctx->damage_state && ctx->damage_state->frame_target)
+    ctx->damage_state->frame_target->history.count = 0;
+
+  if (!ctx->current_surface)
+    return error;
+
+  /* consume the acquire signal without presenting an unfinished image.
+   * the next frame replaces this swapchain before acquiring again. */
+  ctx->current_surface->resize_pending = true;
+  const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+  const VkSubmitInfo wait = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .waitSemaphoreCount = 1,
+      .pWaitSemaphores = &ctx->frames[ctx->frame_index].image_available,
+      .pWaitDstStageMask = &stage,
+  };
+  VkResult status = vkQueueSubmit(ctx->queue, 1, &wait, VK_NULL_HANDLE);
+  if (status == VK_SUCCESS)
+    status = vkQueueWaitIdle(ctx->queue);
+
+  if (status != VK_SUCCESS) {
+    ctx->fatal = true;
+    return _result(ctx, status, "cancel frame");
+  }
+
+  return error;
+}
+
+static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
+                                uint32_t y, uint32_t width, uint32_t height) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_context           *ctx = backend_ctx;
+  struct rn_vk_context           *ctx = backend->ctx;
   struct rn_vk_managed_surface_t *surface = ctx ? ctx->current_surface : NULL;
 
   if (!ctx || ctx->frame_active || ctx->fatal ||
@@ -2254,6 +2285,14 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     extent = target->extent;
   }
 
+  _prepare_damage(ctx, x, y, width, height, extent, submission,
+                  damage_prepared);
+  if (backend->prepare_frame) {
+    result = rn_backend_prepare_frame(backend);
+    if (result != RN_OK)
+      return _cancel_frame(ctx, result);
+  }
+
   result = _result(ctx, vkResetCommandPool(ctx->device, frame->pool, 0),
                    "vkResetCommandPool(frame)");
 
@@ -2300,11 +2339,6 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
                          NULL, 0, NULL, 1, &acquire);
   }
-
-  _prepare_damage(ctx, x, y, width, height, extent, submission,
-                  damage_prepared);
-  if (ctx->config.prepare_frame)
-    ctx->config.prepare_frame(ctx->config.user);
 
   result = _prepare_frame_waits(ctx, frame);
   if (result != RN_OK)
@@ -4295,6 +4329,8 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
   }
 
   *impl = _rn_vk_dispatch;
+  impl->prepare_frame = options->prepare_frame;
+  impl->prepare_user = options->user;
   impl->ctx = ctx;
   impl->texture_slots = ctx->texture_slots;
   impl->batch_partial_clear = ctx->swap_format == VK_FORMAT_B8G8R8A8_UNORM &&

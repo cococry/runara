@@ -843,6 +843,11 @@ void rn_renderer_fini(struct rn_state_t *state) {
   RN_TRACE(state->log, "2D renderer teardown complete");
 }
 
+void rn_cancel_prepare(struct rn_state_t *state, rn_result_t error) {
+  if (state && state->backend.prepare_result && error != RN_OK)
+    *state->backend.prepare_result = error;
+}
+
 rn_result_t rn_begin(struct rn_state_t *state) {
   RN_PROFILE_SCOPE();
 
@@ -852,7 +857,7 @@ rn_result_t rn_begin(struct rn_state_t *state) {
   struct rn_renderer_t     *renderer = &state->renderer;
   struct rn_backend_impl_t *backend = &state->backend;
 
-  if (!renderer->initialized || renderer->frame_active)
+  if (!renderer->initialized || renderer->frame_active || backend->prepare_result)
     return RN_ERROR_BAD_STATE;
 
   if (state->damage) {
@@ -863,7 +868,7 @@ rn_result_t rn_begin(struct rn_state_t *state) {
   }
 
   rn_result_t result =
-      backend->begin_frame(backend->ctx, renderer->canvas.x, renderer->canvas.y,
+      backend->begin_frame(backend, renderer->canvas.x, renderer->canvas.y,
                            renderer->canvas.width, renderer->canvas.height);
   if (state->damage) {
     state->damage->input_set = false;

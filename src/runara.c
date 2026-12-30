@@ -241,6 +241,11 @@ struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
   state->backend_init = true;
   state->backend_type = options->render_backend;
 
+  if (options->render_backend == RN_RENDER_BACKEND_OPENGL) {
+    state->backend.prepare_frame = options->gl_prepare_frame;
+    state->backend.prepare_user = options->gl_prepare_user;
+  }
+
   RN_TRACE(state->log, "Render backend initialized (Backend: %s)",
            _backend_type_to_str(options->render_backend));
 

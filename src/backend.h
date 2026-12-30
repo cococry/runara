@@ -152,8 +152,11 @@ struct rn_backend_impl_t {
   struct rn_box_u32_t initial_canvas;
 
   /* Frame lifecycle */
-  rn_result_t (*begin_frame)(void *ctx, uint32_t x, uint32_t y, uint32_t width,
-                             uint32_t height);
+  void (*prepare_frame)(void *user);
+  void        *prepare_user;
+  rn_result_t *prepare_result;
+  rn_result_t (*begin_frame)(struct rn_backend_impl_t *backend, uint32_t x,
+                             uint32_t y, uint32_t width, uint32_t height);
 
   rn_result_t (*clear_color)(void *ctx, rn_color_t color);
 
@@ -213,6 +216,14 @@ struct rn_backend_impl_t {
   rn_result_t (*set_texture)(void *ctx, uint32_t slot,
                              rn_texture_handle_t texture);
 };
+
+static inline rn_result_t rn_backend_prepare_frame(struct rn_backend_impl_t *backend) {
+  rn_result_t result = RN_OK;
+  backend->prepare_result = &result;
+  backend->prepare_frame(backend->prepare_user);
+  backend->prepare_result = NULL;
+  return result;
+}
 
 bool rn_backend_implement(struct rn_backend_impl_t    *impl,
                           enum rn_backend_type_t       type,

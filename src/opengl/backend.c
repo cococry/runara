@@ -135,8 +135,8 @@ static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x,
                           uint32_t y, uint32_t width, uint32_t height);
 static void _clear_damage(const struct rn_damage_state_t *damage);
 static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid);
-static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
-                                uint32_t width, uint32_t height);
+static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
+                                uint32_t y, uint32_t width, uint32_t height);
 static rn_result_t _clear_color(void *backend_ctx, rn_color_t color);
 static rn_result_t _clear_color_buffer(void *backend_ctx);
 static rn_result_t _end_frame(void *backend_ctx, bool valid);
@@ -588,9 +588,9 @@ static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
   return result;
 }
 
-static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
-                                uint32_t width, uint32_t height) {
-  struct rn_gl_context *ctx = backend_ctx;
+static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
+                                uint32_t y, uint32_t width, uint32_t height) {
+  struct rn_gl_context *ctx = backend->ctx;
 
   if (!ctx || width > INT_MAX || height > INT_MAX)
     return RN_ERROR_INVALID_ARGUMENT;
@@ -600,6 +600,15 @@ static rn_result_t _begin_frame(void *backend_ctx, uint32_t x, uint32_t y,
     _begin_damage(ctx->damage, x, y, width, height);
     if (ctx->damage->skipped)
       return RN_OK;
+  }
+
+  if (backend->prepare_frame) {
+    rn_result_t result = rn_backend_prepare_frame(backend);
+    if (result != RN_OK) {
+      if (damaged_target)
+        _end_damage(ctx->damage, false);
+      return result;
+    }
   }
 
   bool changed = false;
