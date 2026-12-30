@@ -16,7 +16,10 @@ static bool _box_subtract(struct rn_damage_box_t  box,
                           struct rn_damage_box_t *boxes, unsigned *n);
 static void _region_add(struct rn_damage_region_t *region,
                         struct rn_damage_box_t     box);
+static uint64_t _box_area(struct rn_damage_box_t box);
+static uint64_t _region_area(const struct rn_damage_region_t *region);
 static void _region_coalesce(struct rn_damage_region_t *region);
+static void _combine_repairs(struct rn_damage_region_t *region, uint64_t budget);
 static void _history_repair(const struct rn_damage_history_t *history,
                             struct rn_damage_region_t *repair, unsigned missed);
 
@@ -133,21 +136,55 @@ collapse:
   region->collapsed = true;
 }
 
-static void _region_coalesce(struct rn_damage_region_t *region) {
-  if (region->count <= 1)
-    return;
+static uint64_t _box_area(struct rn_damage_box_t box) {
+  return (uint64_t)(box.x2 - box.x1) * (box.y2 - box.y1);
+}
 
+static uint64_t _region_area(const struct rn_damage_region_t *region) {
   uint64_t area = 0;
-  for (unsigned i = 0; i < region->count; i++) {
-    const struct rn_damage_box_t *box = &region->boxes[i];
-    area += (uint64_t)(box->x2 - box->x1) * (uint64_t)(box->y2 - box->y1);
-  }
+  for (unsigned i = 0; i < region->count; i++)
+    area += _box_area(region->boxes[i]);
 
-  const struct rn_damage_box_t *bounds = &region->bounds;
-  if (area == (uint64_t)(bounds->x2 - bounds->x1) *
-                  (uint64_t)(bounds->y2 - bounds->y1)) {
-    region->boxes[0] = *bounds;
+  return area;
+}
+
+static void _region_coalesce(struct rn_damage_region_t *region) {
+  if (region->count > 1 && _region_area(region) == _box_area(region->bounds)) {
+    region->boxes[0] = region->bounds;
     region->count = 1;
+  }
+}
+
+/* a few extra pixels across a gap can save replaying a whole batch. the
+ * boxes must stay disjoint, or scissor replay would blend some pixels twice. */
+static void _combine_repairs(struct rn_damage_region_t *region, uint64_t budget) {
+  struct rn_damage_box_t *boxes = region->boxes;
+  for (unsigned i = 0; i < region->count; i++) {
+    for (unsigned j = i + 1; j < region->count;) {
+      struct rn_damage_box_t bounds = _box_bounds(boxes[i], boxes[j]);
+      uint64_t area = _box_area(boxes[i]) + _box_area(boxes[j]);
+      uint64_t gap = _box_area(bounds) - area;
+      if (gap > budget || gap > area / 8) {
+        j++;
+        continue;
+      }
+
+      unsigned k = 0;
+      for (; k < region->count; k++) {
+        if (k != i && k != j && _box_nonempty(_box_intersect(bounds, boxes[k])))
+          break;
+      }
+
+      if (k < region->count) {
+        j++;
+        continue;
+      }
+
+      budget -= gap;
+      boxes[i] = bounds;
+      boxes[j] = boxes[--region->count];
+      j = i + 1;
+    }
   }
 }
 
@@ -265,6 +302,20 @@ void rn_damage_prepare(struct rn_damage_state_t *damage, uint32_t width,
 
 void rn_damage_set_repair_kind(struct rn_damage_state_t *damage) {
   const struct rn_damage_target_t *target = damage->frame_target;
+  struct rn_damage_region_t       *repair = &damage->repair;
+
+  /* only widen the repair after merging history. keep the scene exact for
+   * future frames and incremental presentation. at 75% coverage a full pass
+   * avoids loading and masking the old image for at most a third more pixels. */
+  if (repair->count > 1) {
+    uint64_t area = _region_area(repair);
+    uint64_t pixels = (uint64_t)target->width * target->height;
+    if (area >= pixels - pixels / 4)
+      rn_damage_region_full(repair, target->width, target->height);
+    else if (repair->count <= 16)
+      _combine_repairs(repair, area / 8);
+  }
+
   damage->partial =
       !rn_damage_region_is_full(&damage->repair, target->width, target->height);
 }
