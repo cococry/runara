@@ -92,6 +92,7 @@ struct rn_renderer_t {
   struct rn_color_t          clear;
   bool                       custom_atlas;
   bool                       clear_pending;
+  bool                       needs_scissor;
   bool                       frame_active;
   bool                       initialized;
 

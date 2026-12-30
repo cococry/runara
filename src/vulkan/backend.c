@@ -3617,6 +3617,11 @@ _draw_indexed_instanced(void                                     *backend_ctx,
                           pipeline->layout, 0, 1, &set, 0, NULL);
 
   bool replay = ctx->damage.rects && ctx->damage.count > 1 && !ctx->stencil_active;
+  if (replay && draw->clipped) {
+    vkCmdSetScissor(ctx->command_buffer, 0, 1, &ctx->damage.bounds);
+    replay = false;
+  }
+
   uint32_t count = replay ? ctx->damage.count : 1;
   for (uint32_t i = 0; i < count; i++) {
     if (replay)

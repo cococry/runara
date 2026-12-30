@@ -42,7 +42,8 @@
 
 struct rn_instance_queue_t {
   /* leave room before the first draw for a batched clear */
-  struct rn_quad_instance_t instances[RN_RENDERER_MAX_INSTANCES + 1];
+  struct rn_quad_instance_t
+      instances[RN_RENDERER_MAX_INSTANCES + RN_STENCIL_DAMAGE_THRESHOLD];
   rn_buffer_handle_t       *buffers;
   size_t                    count;
   size_t                    used;
@@ -122,11 +123,23 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
   if (!renderer->frame_active)
     return RN_ERROR_BAD_STATE;
 
-  if (state->damage && (state->damage->partial || state->damage->skipped) &&
-      !rn_damage_intersects(
-          state, (struct rn_rect_t){instance->rect[0], instance->rect[1],
-                                    instance->rect[2], instance->rect[3]}))
+  if (state->damage && state->damage->skipped)
     return RN_OK;
+
+  if (state->damage && state->damage->partial) {
+    const float *r = instance->rect;
+    const struct rn_damage_box_t *box = rn_damage_first_box(
+        &state->damage->repair, (struct rn_rect_t){r[0], r[1], r[2], r[3]});
+    if (!box)
+      return RN_OK;
+
+    /* remember whether any quad crosses a repair edge while we have the
+     * box handy. that saves walking the instances again at flush time. */
+    if (!renderer->needs_scissor &&
+        !(r[0] >= box->x1 && r[1] >= box->y1 && r[2] >= 0 && r[3] >= 0 &&
+          r[0] + r[2] <= box->x2 && r[1] + r[3] <= box->y2))
+      renderer->needs_scissor = true;
+  }
 
   if (renderer->instance_count >= RN_RENDERER_MAX_INSTANCES)
     RN_RENDERER_CHECK(_flush(state));
@@ -202,7 +215,8 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
        pipeline == renderer->dedicated_premultiplied_pipeline))
     queued.params[0] = (float)texture_slot;
 
-  renderer->instances[1 + renderer->instance_count++] = queued;
+  renderer->instances[RN_STENCIL_DAMAGE_THRESHOLD + renderer->instance_count++] =
+      queued;
   batch->instance_count++;
 
   return RN_OK;
@@ -213,7 +227,9 @@ static rn_result_t _flush(struct rn_state_t *state) {
   struct rn_renderer_t     *renderer = &state->renderer;
   struct rn_backend_impl_t *backend = &state->backend;
 
-  struct rn_quad_instance_t *data = renderer->instances + 1;
+  struct rn_quad_instance_t *data =
+      renderer->instances + RN_STENCIL_DAMAGE_THRESHOLD;
+  bool clipped = false;
   if (renderer->clear_pending) {
     /* the atlas draw already clips to the repair region. let it paint
      * the background too, without moving any of the queued instances. */
@@ -223,15 +239,26 @@ static rn_result_t _flush(struct rn_state_t *state) {
         renderer->canvas.width == state->damage->frame_target->width &&
         renderer->canvas.height == state->damage->frame_target->height &&
         renderer->instance_count < RN_RENDERER_MAX_INSTANCES) {
-      struct rn_color_t      color = renderer->clear;
-      struct rn_damage_box_t box = state->damage->repair.bounds;
-      data--;
-      *data = (struct rn_quad_instance_t){
-          .rect = {box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1},
-          .color = {color.r, color.g, color.b, color.a},
-      };
-      renderer->instance_count++;
-      batch->instance_count++;
+      const struct rn_damage_region_t *repair = &state->damage->repair;
+      /* if every quad already fits a single repair box, just split the
+       * clear and submit the batch once for all the boxes. */
+      clipped = !renderer->needs_scissor &&
+                repair->count <= RN_RENDERER_MAX_INSTANCES -
+                                     renderer->instance_count;
+
+      struct rn_color_t color = renderer->clear;
+      unsigned          clears = clipped ? repair->count : 1;
+      data -= clears;
+      for (unsigned i = 0; i < clears; i++) {
+        struct rn_damage_box_t box = clipped ? repair->boxes[i] : repair->bounds;
+        data[i] = (struct rn_quad_instance_t){
+            .rect = {box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1},
+            .color = {color.r, color.g, color.b, color.a},
+        };
+      }
+
+      renderer->instance_count += clears;
+      batch->instance_count += clears;
     } else {
       RN_RENDERER_CHECK(backend->clear_color(backend->ctx, renderer->clear));
     }
@@ -292,6 +319,7 @@ static rn_result_t _flush(struct rn_state_t *state) {
           backend->set_texture(backend->ctx, slot, batch->textures[slot]));
 
     const struct rn_draw_indexed_instanced_t draw = {
+        .clipped = clipped,
         .index_count = 6,
         .opaque = batch->opaque,
         .index_offset = 0,
@@ -849,6 +877,10 @@ rn_result_t rn_begin(struct rn_state_t *state) {
   queue->used = 0;
   renderer->clear.a = 0;
   renderer->clear_pending = false;
+  renderer->needs_scissor =
+      !backend->batch_partial_clear || !state->damage || !state->damage->scissor ||
+      state->damage->repair.count < 2 ||
+      state->damage->repair.count > RN_STENCIL_DAMAGE_THRESHOLD;
   renderer->instance_count = 0;
   renderer->batch_count = 0;
   renderer->frame_number++;

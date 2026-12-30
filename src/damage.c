@@ -480,22 +480,27 @@ bool rn_damage_intersects(const struct rn_state_t *state,
   if (!damage->partial)
     return true;
 
-  const struct rn_damage_region_t *repair = &damage->repair;
+  return rn_damage_first_box(&damage->repair, rect) != NULL;
+}
+
+const struct rn_damage_box_t *
+rn_damage_first_box(const struct rn_damage_region_t *repair,
+                    struct rn_rect_t rect) {
   float right = rect.x + rect.width, bottom = rect.y + rect.height;
   const struct rn_damage_box_t *bounds = &repair->bounds;
   if (!repair->count || rect.x >= bounds->x2 || rect.y >= bounds->y2 ||
       right <= bounds->x1 || bottom <= bounds->y1)
-    return false;
+    return NULL;
 
   if (repair->count == 1)
-    return true;
+    return bounds;
 
   for (unsigned i = 0; i < repair->count; i++) {
     const struct rn_damage_box_t *box = &repair->boxes[i];
     if (rect.x < box->x2 && rect.y < box->y2 && right > box->x1 &&
         bottom > box->y1)
-      return true;
+      return box;
   }
 
-  return false;
+  return NULL;
 }

@@ -60,3 +60,6 @@ void rn_damage_prepare(struct rn_damage_state_t *damage, uint32_t width,
                        uint32_t height, bool invalidate);
 void rn_damage_set_repair_kind(struct rn_damage_state_t *damage);
 void rn_damage_state_fini(struct rn_state_t *state);
+const struct rn_damage_box_t *
+rn_damage_first_box(const struct rn_damage_region_t *repair,
+                    struct rn_rect_t rect);
