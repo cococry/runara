@@ -146,6 +146,7 @@ struct rn_backend_impl_t {
   /* Zero uses the renderer default. */
   uint32_t            texture_slots;
   bool                single_texture_batches;
+  bool                batch_partial_clear;
   void               *ctx;
   struct rn_box_u32_t initial_canvas;
 

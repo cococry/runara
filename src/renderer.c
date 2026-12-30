@@ -41,7 +41,8 @@
   } while (0)
 
 struct rn_instance_queue_t {
-  struct rn_quad_instance_t instances[RN_RENDERER_MAX_INSTANCES];
+  /* leave room before the first draw for a batched clear */
+  struct rn_quad_instance_t instances[RN_RENDERER_MAX_INSTANCES + 1];
   rn_buffer_handle_t       *buffers;
   size_t                    count;
   size_t                    used;
@@ -201,7 +202,7 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
        pipeline == renderer->dedicated_premultiplied_pipeline))
     queued.params[0] = (float)texture_slot;
 
-  renderer->instances[renderer->instance_count++] = queued;
+  renderer->instances[1 + renderer->instance_count++] = queued;
   batch->instance_count++;
 
   return RN_OK;
@@ -211,6 +212,32 @@ static rn_result_t _flush(struct rn_state_t *state) {
   RN_PROFILE_SCOPE_NAMED("Runara: submit draws");
   struct rn_renderer_t     *renderer = &state->renderer;
   struct rn_backend_impl_t *backend = &state->backend;
+
+  struct rn_quad_instance_t *data = renderer->instances + 1;
+  if (renderer->clear_pending) {
+    /* the atlas draw already clips to the repair region. let it paint
+     * the background too, without moving any of the queued instances. */
+    struct rn_draw_batch_t *batch = renderer->batches;
+    if (renderer->batch_count == 1 && !batch->opaque &&
+        batch->pipeline == renderer->atlas_pipeline &&
+        renderer->canvas.width == state->damage->frame_target->width &&
+        renderer->canvas.height == state->damage->frame_target->height &&
+        renderer->instance_count < RN_RENDERER_MAX_INSTANCES) {
+      struct rn_color_t      color = renderer->clear;
+      struct rn_damage_box_t box = state->damage->repair.bounds;
+      data--;
+      *data = (struct rn_quad_instance_t){
+          .rect = {box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1},
+          .color = {color.r, color.g, color.b, color.a},
+      };
+      renderer->instance_count++;
+      batch->instance_count++;
+    } else {
+      RN_RENDERER_CHECK(backend->clear_color(backend->ctx, renderer->clear));
+    }
+
+    renderer->clear_pending = false;
+  }
 
   if (!renderer->instance_count)
     return RN_OK;
@@ -239,7 +266,7 @@ static rn_result_t _flush(struct rn_state_t *state) {
   }
 
   RN_RENDERER_CHECK(backend->write_buffer(
-      backend->ctx, instances, 1, 0, renderer->instances,
+      backend->ctx, instances, 1, 0, data,
       sizeof(*renderer->instances) * renderer->instance_count));
 
   rn_pipeline_handle_t active_pipeline = RN_INVALID_HANDLE;
@@ -821,6 +848,7 @@ rn_result_t rn_begin(struct rn_state_t *state) {
   struct rn_instance_queue_t *queue = (void *)renderer->instances;
   queue->used = 0;
   renderer->clear.a = 0;
+  renderer->clear_pending = false;
   renderer->instance_count = 0;
   renderer->batch_count = 0;
   renderer->frame_number++;
@@ -843,7 +871,12 @@ rn_result_t rn_clear_color(struct rn_state_t *state, struct rn_color_t color) {
   if (renderer->frame_active && rn_frame_skipped(state))
     return RN_OK;
 
-  RN_RENDERER_CHECK(backend->clear_color(backend->ctx, color));
+  renderer->clear_pending = backend->batch_partial_clear && color.a == 1 &&
+                            renderer->frame_active && state->damage &&
+                            state->damage->partial;
+  if (!renderer->clear_pending)
+    RN_RENDERER_CHECK(backend->clear_color(backend->ctx, color));
+
   if (!renderer->custom_atlas)
     renderer->clear = color;
 
@@ -867,6 +900,7 @@ rn_result_t rn_clear_color_buffer(struct rn_state_t *state) {
 
   RN_RENDERER_CHECK(backend->clear_color_buffer(backend->ctx));
   renderer->clear.a = 0;
+  renderer->clear_pending = false;
 
   return RN_OK;
 }
