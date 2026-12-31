@@ -1,14 +1,14 @@
 <img align="left" style="width:100px" src="https://github.com/cococry/runara/blob/master/branding/logo.svg" width="100px">
 
-**Runara is a simple, well documented, bloatless 2D rendering library**
+**runara is a simple, well documented, bloatless 2D rendering library**
 
-[Runara](https://librunara.dev) is a high-level 2D rendering engine that renders and manages 2D textures and rectangles. It also lays out, shapes, caches and renders text.
+[runara](https://librunara.dev) is a high-level 2D rendering engine that renders and manages 2D textures and rectangles. It also lays out, shapes, caches and renders text.
 
 It implements an **instanced batch renderer** that efficiently draws queued lists of textures and rectangles in an **immediate-mode
-manner**. One can upload texture data into Runara's managed texture atlas or to directly to a dedicated texture. 
+manner**. One can upload texture data into runara's managed texture atlas or to directly to a dedicated texture. 
 
 
-Runara also implements a sophisticated **2D text engine** that supports layouting, fallback fonts, bidi, unicode rendering, colored emojis, 
+runara also implements a sophisticated **2D text engine** that supports layouting, fallback fonts, bidi, unicode rendering, colored emojis, 
 ligatures via text shaping, **multi-level caching** & more. The text engine is an optional module that can be enabled if needed.  
 
 ---
@@ -62,7 +62,7 @@ int main(void) {
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-  GLFWwindow *window = glfwCreateWindow(800, 600, "Runara rect", NULL, NULL);
+  GLFWwindow *window = glfwCreateWindow(800, 600, "runara rect", NULL, NULL);
   if (!window) {
     glfwTerminate();
     return EXIT_FAILURE;
@@ -111,9 +111,9 @@ int main(void) {
 
 ## Building and installing
 
-Runara 2.0 uses **Meson** as its build system and supports both OpenGL and Vulkan rendering backends.
+runara 2.0 uses **Meson** as its build system and supports both OpenGL and Vulkan rendering backends.
 
-Make sure you have the following build dependencies installed before building Runara:
+Make sure you have the following build dependencies installed before building runara:
 
 ## Dependencies
 
@@ -148,7 +148,7 @@ Configure the build with both rendering backends and examples enabled:
 meson setup build -Dbackends=all -Dexamples=true
 ```
 
-Compile Runara:
+Compile runara:
 
 ```console
 meson compile -C build
@@ -183,20 +183,20 @@ cd build/examples
 
 ### Installing
 
-After building Runara, install the library, headers and pkg-config file with:
+After building runara, install the library, headers and pkg-config file with:
 
 ```console
 sudo meson install -C build
 ```
 
-Runara links its own backend dependencies. Thus, you can simply add `-lrunara` to your application
+runara links its own backend dependencies. Thus, you can simply add `-lrunara` to your application
 to use the library after a successful installation.
 
-To build a static Runara archive, configure with `-Ddefault_library=static` and
+To build a static runara archive, configure with `-Ddefault_library=static` and
 use `pkg-config --static --cflags --libs runara` to get its dependency flags.
 
 ## Documentation
 
 You can find the official runara docs for every release [here](https://www.librunara.dev/docs/).
 
-You can also take a look at the [examples](https://github.com/cococry/runara/tree/master/examples) or read the [header file](https://github.com/cococry/runara/blob/master/include/runara/runara.h) to get started with using Runara. For Vulkan specific documentation, see the [Vulkan header file](https://github.com/cococry/runara/blob/master/include/runara/vulkan.h) or the [GLFW Vulkan example](https://github.com/cococry/runara/blob/master/examples/image-vk.c). OpenGL specific functions are also documented in the [OpenGL header file](https://github.com/cococry/runara/blob/master/include/runara/opengl.h).
+You can also take a look at the [examples](https://github.com/cococry/runara/tree/master/examples) or read the [header file](https://github.com/cococry/runara/blob/master/include/runara/runara.h) to get started with using runara. For Vulkan specific documentation, see the [Vulkan header file](https://github.com/cococry/runara/blob/master/include/runara/vulkan.h) or the [GLFW Vulkan example](https://github.com/cococry/runara/blob/master/examples/image-vk.c). OpenGL specific functions are also documented in the [OpenGL header file](https://github.com/cococry/runara/blob/master/include/runara/opengl.h).
