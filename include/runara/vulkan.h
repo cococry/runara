@@ -110,11 +110,6 @@ struct rn_vk_init_options_t {
 
   struct rn_vk_interop_features_t interop_features;
 
-  /* Optional callback after selecting the image and computing its repair
-   * region. Texture uploads and acquisitions for the frame can be queued here.
-   */
-  void (*prepare_frame)(void *user);
-
   /* Optional precompiled fragment overrides. These take precedence over the
    * corresponding GLSL source in rn_init_options_t and skip shaderc entirely.
    * Unset overrides preserve the GLSL/built-in shader behavior. The atlas

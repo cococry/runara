@@ -3,7 +3,7 @@
 
 #include <SDL2/SDL.h>
 
-#include "runara/runara.h"
+#include "runara/opengl.h"
 
 static struct rn_state_t *state = NULL;
 
@@ -49,9 +49,10 @@ int main(void) {
 
   SDL_GL_MakeCurrent(window, context);
 
+  const struct rn_gl_init_options_t gl = {.load_proc = _gl_load_proc};
   struct rn_init_options_t options = {
       .render_backend = RN_RENDER_BACKEND_OPENGL,
-      .gl_load_proc = _gl_load_proc,
+      .gl_options = &gl,
   };
 
   int width, height;

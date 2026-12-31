@@ -148,13 +148,13 @@ struct rn_backend_impl_t {
   uint32_t            texture_slots;
   bool                single_texture_batches;
   bool                batch_partial_clear;
+  bool                preparing;
   void               *ctx;
   struct rn_box_u32_t initial_canvas;
 
   /* Frame lifecycle */
-  void (*prepare_frame)(void *user);
-  void        *prepare_user;
-  rn_result_t *prepare_result;
+  rn_prepare_frame_fn_t prepare_frame;
+  void                 *prepare_user;
   rn_result_t (*begin_frame)(struct rn_backend_impl_t *backend, uint32_t x,
                              uint32_t y, uint32_t width, uint32_t height);
 
@@ -217,39 +217,38 @@ struct rn_backend_impl_t {
                              rn_texture_handle_t texture);
 };
 
-static inline rn_result_t rn_backend_prepare_frame(struct rn_backend_impl_t *backend) {
-  rn_result_t result = RN_OK;
-  backend->prepare_result = &result;
-  backend->prepare_frame(backend->prepare_user);
-  backend->prepare_result = NULL;
+static inline rn_result_t
+rn_backend_prepare_frame(struct rn_backend_impl_t *backend) {
+  backend->preparing = true;
+  rn_result_t result = backend->prepare_frame(backend->prepare_user);
+  backend->preparing = false;
   return result;
 }
 
-bool rn_backend_implement(struct rn_backend_impl_t    *impl,
-                          enum rn_backend_type_t       type,
-                          const struct rn_allocator_t *alloc,
-                          const struct rn_log_t *log, const void *backend_info,
-                          struct rn_damage_state_t *damage,
-                          const char *frag_dedicated, const char *frag_atlas);
+bool rn_backend_implement(struct rn_backend_impl_t      *impl,
+                          const struct rn_init_options_t *options,
+                          const struct rn_allocator_t    *alloc,
+                          const struct rn_log_t          *log,
+                          struct rn_damage_state_t       *damage);
 
 #if defined(RN_HAS_OPENGL) && RN_HAS_OPENGL
-bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
-                             const struct rn_allocator_t *alloc,
-                             const struct rn_log_t       *log,
-                             const void                  *backend_info,
-                             struct rn_damage_state_t    *damage,
-                             const char                  *frag_dedicated,
-                             const char                  *frag_atlas);
+bool rn_gl_backend_implement(struct rn_backend_impl_t         *impl,
+                             const struct rn_allocator_t       *alloc,
+                             const struct rn_log_t             *log,
+                             const struct rn_gl_init_options_t *options,
+                             struct rn_damage_state_t          *damage,
+                             const char                        *frag_dedicated,
+                             const char                        *frag_atlas);
 #endif
 
 #if defined(RN_HAS_VULKAN) && RN_HAS_VULKAN
-bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
-                             const struct rn_allocator_t *alloc,
-                             const struct rn_log_t       *log,
-                             const void                  *backend_info,
-                             struct rn_damage_state_t    *damage,
-                             const char                  *frag_dedicated,
-                             const char                  *frag_atlas);
+bool rn_vk_backend_implement(struct rn_backend_impl_t         *impl,
+                             const struct rn_allocator_t       *alloc,
+                             const struct rn_log_t             *log,
+                             const struct rn_vk_init_options_t *options,
+                             struct rn_damage_state_t          *damage,
+                             const char                        *frag_dedicated,
+                             const char                        *frag_atlas);
 #endif
 
 void rn_backend_fini(struct rn_backend_impl_t    *impl,

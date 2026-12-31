@@ -4,6 +4,7 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#include "runara/opengl.h"
 #include "runara/text.h"
 
 static void *_text_gl_load_proc(const char *name);
@@ -43,9 +44,10 @@ int main(void) {
   glfwMakeContextCurrent(window);
   glfwSwapInterval(1);
 
+  const struct rn_gl_init_options_t gl = {.load_proc = _text_gl_load_proc};
   struct rn_init_options_t options = {
       .render_backend = RN_RENDER_BACKEND_OPENGL,
-      .gl_load_proc = _text_gl_load_proc,
+      .gl_options = &gl,
   };
   state = rn_state_init(&options);
   if (!state) {

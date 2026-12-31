@@ -3,7 +3,7 @@
 #include <time.h>
 
 #define GLFW_INCLUDE_NONE
-#include "runara/runara.h"
+#include "runara/opengl.h"
 #include <GLFW/glfw3.h>
 
 #define RECT_COUNT 20000
@@ -48,9 +48,10 @@ int main(void) {
   glfwMakeContextCurrent(window);
   glfwSwapInterval(0);
 
+  const struct rn_gl_init_options_t gl = {.load_proc = _gl_load_proc};
   const struct rn_init_options_t options = {
       .render_backend = RN_RENDER_BACKEND_OPENGL,
-      .gl_load_proc = _gl_load_proc,
+      .gl_options = &gl,
   };
 
   state = rn_state_init(&options);

@@ -74,10 +74,11 @@ int main(void) {
   glfwMakeContextCurrent(window);
   glfwSwapInterval(1);
 
+  const struct rn_gl_init_options_t gl = {.load_proc = _gl_load_proc};
   const struct rn_init_options_t options = {
       .render_backend = RN_RENDER_BACKEND_OPENGL,
       .enable_damage = true,
-      .gl_load_proc = _gl_load_proc,
+      .gl_options = &gl,
   };
 
   struct rn_state_t *state = rn_state_init(&options);

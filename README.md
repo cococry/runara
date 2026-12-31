@@ -35,7 +35,7 @@ ligatures via text shaping, **multi-level caching** & more. The text engine is a
 #include <stdlib.h>
 
 #define GLFW_INCLUDE_NONE
-#include "runara/runara.h"
+#include "runara/opengl.h"
 #include <GLFW/glfw3.h>
 
 struct rn_state_t *state = NULL;
@@ -71,9 +71,10 @@ int main(void) {
   glfwSetFramebufferSizeCallback(window, resize_cb);
   glfwMakeContextCurrent(window);
 
+  const struct rn_gl_init_options_t gl = {.load_proc = _gl_load_proc};
   struct rn_init_options_t options = {
       .render_backend = RN_RENDER_BACKEND_OPENGL,
-      .gl_load_proc = _gl_load_proc,
+      .gl_options = &gl,
   };
 
   state = rn_state_init(&options);
@@ -87,7 +88,8 @@ int main(void) {
   while (!glfwWindowShouldClose(window)) {
     glfwPollEvents();
 
-    rn_begin(state);
+    if (rn_begin(state) != RN_OK)
+      break;
 
     rn_clear_color(state, (rn_color_t){0.2, 0.2, 0.2, 1.0}); 
 

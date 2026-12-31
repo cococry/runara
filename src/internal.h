@@ -23,6 +23,9 @@
 #pragma once
 
 #include "runara/runara.h"
+#ifdef RN_HAS_OPENGL
+#include "runara/opengl.h"
+#endif
 #include "src/backend.h"
 #include "src/damage.h"
 #include "src/log.h"

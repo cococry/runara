@@ -95,8 +95,19 @@ enum rn_backend_type_t {
   RN_RENDER_BACKEND_VULKAN
 };
 
-/* Specifies a callback to load OpenGL functions. */
-typedef void *(*rn_gl_load_proc)(const char *name);
+typedef enum rn_result_t {
+  RN_OK = 0,
+  RN_ERROR_INVALID_ARGUMENT,
+  RN_ERROR_OUT_OF_MEMORY,
+  RN_ERROR_BACKEND,
+  RN_ERROR_BAD_STATE,
+  RN_ERROR_OVERFLOW,
+  RN_ERROR_ATLAS_FULL
+} rn_result_t;
+
+typedef rn_result_t (*rn_prepare_frame_fn_t)(void *user);
+
+struct rn_gl_init_options_t;
 struct rn_vk_init_options_t;
 
 struct rn_init_options_t {
@@ -115,9 +126,9 @@ struct rn_init_options_t {
    * specified regions. */
   bool enable_damage;
 
-  /* Optional, but needs to be supplied for OpenGL. */
-  const rn_gl_load_proc gl_load_proc;
-  /* Optional, but needs to be supplied for Vulkan. */
+  /* Supply the options for the selected backend from <runara/opengl.h>
+   * or <runara/vulkan.h>. */
+  const struct rn_gl_init_options_t *gl_options;
   const struct rn_vk_init_options_t *vk_options;
 
   /* Optional. The GLSL shader source for the dedicated-texture fragment shader.
@@ -148,11 +159,12 @@ struct rn_init_options_t {
    * If you want to minimize draw calls, enable this. */
   bool stencil_only_damage;
 
-  /* Optional. OpenGL calls gl_prepare_frame with gl_prepare_user during
-   * rn_begin(), after computing the repair region. So you can use it to skip 
-   * things like texture importing at prepare time before rendering. */
-  void (*gl_prepare_frame)(void *user);
-  void *gl_prepare_user;
+  /* Optional. rn_begin() calls prepare_frame(prepare_user) after computing
+   * the repair region, before drawing starts. Use this to import textures
+   * or queue uploads. Return RN_OK to continue or an error to cancel the
+   * frame without presenting it. */
+  rn_prepare_frame_fn_t prepare_frame;
+  void                 *prepare_user;
 };
 
 struct rn_rect_t {
@@ -197,16 +209,6 @@ struct rn_image_t {
    * to be opaque. */
   bool opaque;
 };
-
-typedef enum rn_result_t {
-  RN_OK = 0,
-  RN_ERROR_INVALID_ARGUMENT,
-  RN_ERROR_OUT_OF_MEMORY,
-  RN_ERROR_BACKEND,
-  RN_ERROR_BAD_STATE,
-  RN_ERROR_OVERFLOW,
-  RN_ERROR_ATLAS_FULL
-} rn_result_t;
 
 /* Optional presentation for a host-owned display target. The rectangles
  * describe changes since the last presentation, with NULL for full damage.
@@ -254,14 +256,9 @@ rn_result_t rn_image_atlas(struct rn_state_t *state, uint32_t width,
  * and discard any copies or cropped views of it. */
 void rn_texture_release(struct rn_state_t *state, struct rn_image_t *image);
 
-/* Begin drawing with Runara. */
+/* Begin drawing. If prepare_frame fails, rn_begin() returns its error.
+ * Call rn_end() only when rn_begin() returns RN_OK. */
 rn_result_t rn_begin(struct rn_state_t *state);
-
-/* Cancel the frame from inside gl_prepare_frame or Vulkan's prepare_frame callback.
- * Pass an error in error and return from the callback. rn_begin() returns the error
- * without presenting the frame. Do not call rn_end() in this case.
- * RN_OK and calls outside preparation have no effect. */
-void rn_cancel_prepare(struct rn_state_t *state, rn_result_t error);
 
 /* Supplies changes since the last presentation for the selected target. The
  * rectangle storage remains valid through rn_begin. NULL requests a full

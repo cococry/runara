@@ -223,14 +223,8 @@ struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
     };
   }
 
-  if (!rn_backend_implement(&state->backend, options->render_backend,
-                            &state->allocator, &state->log,
-                            options->render_backend == RN_RENDER_BACKEND_VULKAN
-                                ? (const void *)options->vk_options
-                                : (const void *)&options->gl_load_proc,
-                            state->damage,
-                            options->shader_fragment_dedicated_src,
-                            options->shader_fragment_atlas_src)) {
+  if (!rn_backend_implement(&state->backend, options, &state->allocator,
+                            &state->log, state->damage)) {
     RN_FATAL(state->log, "Failed to implement rendering backend (Backend: %s)",
              _backend_type_to_str(options->render_backend));
     rn_state_fini(state);
@@ -241,10 +235,8 @@ struct rn_state_t *rn_state_init(const struct rn_init_options_t *options) {
   state->backend_init = true;
   state->backend_type = options->render_backend;
 
-  if (options->render_backend == RN_RENDER_BACKEND_OPENGL) {
-    state->backend.prepare_frame = options->gl_prepare_frame;
-    state->backend.prepare_user = options->gl_prepare_user;
-  }
+  state->backend.prepare_frame = options->prepare_frame;
+  state->backend.prepare_user = options->prepare_user;
 
   RN_TRACE(state->log, "Render backend initialized (Backend: %s)",
            _backend_type_to_str(options->render_backend));

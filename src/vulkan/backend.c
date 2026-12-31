@@ -4233,15 +4233,14 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
   _VK_TRACE(ctx->log, "destroyed texture %u", (unsigned)handle);
 }
 
-bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
-                             const struct rn_allocator_t *alloc,
-                             const struct rn_log_t       *log,
-                             const void                  *backend_info,
-                             struct rn_damage_state_t    *damage,
-                             const char                  *frag_dedicated,
-                             const char                  *frag_atlas) {
+bool rn_vk_backend_implement(struct rn_backend_impl_t         *impl,
+                             const struct rn_allocator_t       *alloc,
+                             const struct rn_log_t             *log,
+                             const struct rn_vk_init_options_t *options,
+                             struct rn_damage_state_t          *damage,
+                             const char                        *frag_dedicated,
+                             const char                        *frag_atlas) {
   RN_PROFILE_SCOPE();
-  const struct rn_vk_init_options_t *options = backend_info;
 
   if (!impl || !alloc || !alloc->alloc || !alloc->realloc || !alloc->free ||
       !options ||
@@ -4367,8 +4366,6 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
   }
 
   *impl = _rn_vk_dispatch;
-  impl->prepare_frame = options->prepare_frame;
-  impl->prepare_user = options->user;
   impl->ctx = ctx;
   impl->texture_slots = ctx->texture_slots;
   impl->batch_partial_clear = ctx->swap_format == VK_FORMAT_B8G8R8A8_UNORM &&

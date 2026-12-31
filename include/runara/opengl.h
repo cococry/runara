@@ -2,6 +2,14 @@
 
 #include "runara/runara.h"
 
+typedef void *(*rn_gl_load_proc)(const char *name);
+
+/* Make the OpenGL context current before initializing Runara. */
+struct rn_gl_init_options_t {
+  /* Required. Resolves OpenGL functions for the current context. */
+  rn_gl_load_proc load_proc;
+};
+
 /* Borrow a current desktop OpenGL context and its EGL display. */
 struct rn_gl_import_options_t {
   void *display;

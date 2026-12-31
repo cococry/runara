@@ -1532,7 +1532,7 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
 
 static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
                           const struct rn_allocator_t *alloc,
-                          const struct rn_log_t *log, const void *backend_info,
+                          const struct rn_log_t *log, rn_gl_load_proc load_proc,
                           struct rn_damage_state_t *damage,
                           const char *frag_dedicated, const char *frag_atlas) {
 
@@ -1541,19 +1541,16 @@ static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
 
   _RN_GL_LOG_TRACE(log, "initializing OpenGL backend");
 
+  if (!load_proc) {
+    _RN_GL_LOG_ERROR(log, "rn_gl_init_options_t.load_proc is required");
+    return false;
+  }
+
   if (!glad_loaded) {
     _RN_GL_LOG_TRACE(log, "loading OpenGL function pointers through GLAD");
 
-    if (!backend_info) {
-      _RN_GL_LOG_ERROR(log, "OpenGL loader was not provided");
-      return false;
-    }
-
-    rn_gl_load_proc load_proc = *(const rn_gl_load_proc *)backend_info;
-
-    if (!load_proc || !gladLoadGLLoader((GLADloadproc)load_proc)) {
-      _RN_GL_LOG_ERROR(log, "failed to initialize GLAD, did you provide "
-                            "rn_init_options_t.gl_load_proc?");
+    if (!gladLoadGLLoader((GLADloadproc)load_proc)) {
+      _RN_GL_LOG_ERROR(log, "failed to initialize GLAD");
       return false;
     }
 
@@ -1641,20 +1638,21 @@ static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
   return true;
 }
 
-bool rn_gl_backend_implement(struct rn_backend_impl_t    *impl,
-                             const struct rn_allocator_t *alloc,
-                             const struct rn_log_t       *log,
-                             const void                  *backend_info,
-                             struct rn_damage_state_t    *damage,
-                             const char                  *frag_dedicated,
-                             const char                  *frag_atlas) {
-  return _init_backend(false, impl, alloc, log, backend_info, damage,
+bool rn_gl_backend_implement(struct rn_backend_impl_t         *impl,
+                             const struct rn_allocator_t       *alloc,
+                             const struct rn_log_t             *log,
+                             const struct rn_gl_init_options_t *options,
+                             struct rn_damage_state_t          *damage,
+                             const char                        *frag_dedicated,
+                             const char                        *frag_atlas) {
+  return _init_backend(false, impl, alloc, log,
+                       options ? options->load_proc : NULL, damage,
                        frag_dedicated, frag_atlas);
 }
 
 bool rn_gl_init_import_backend(struct rn_state_t *state, rn_gl_load_proc load) {
   return _init_backend(true, &state->backend, &state->allocator, &state->log,
-                       &load, NULL, NULL, NULL);
+                       load, NULL, NULL, NULL);
 }
 
 void rn_gl_backend_fini(struct rn_backend_impl_t    *backend,

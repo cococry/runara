@@ -15,7 +15,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
-#include "runara/runara.h"
+#include "runara/opengl.h"
 
 #define WINDOW_WIDTH  800
 #define WINDOW_HEIGHT 600
@@ -179,9 +179,10 @@ int main(int argc, char **argv) {
   if (swap_interval)
     swap_interval(display, window, 1);
 
+  const struct rn_gl_init_options_t gl = {.load_proc = _gl_load_proc};
   struct rn_init_options_t options = {
       .render_backend = RN_RENDER_BACKEND_OPENGL,
-      .gl_load_proc = _gl_load_proc,
+      .gl_options = &gl,
       .log = {.verbose = true, .logfile = true},
   };
 
