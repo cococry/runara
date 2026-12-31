@@ -57,6 +57,30 @@ struct rn_vk_dedicated_spirv_t {
   struct rn_vk_spirv_t slots_4, slots_8, slots_16;
 };
 
+enum rn_vk_feature_t {
+  RN_VK_FEATURE_DEFAULT = 0,
+  RN_VK_FEATURE_ENABLED,
+  RN_VK_FEATURE_DISABLED,
+};
+
+/* Zero-initialize to leave Linux interop disabled. */
+struct rn_vk_interop_features_t {
+  /* Request DMA-BUF import if supported on a Runara-created device.
+   * A borrowed device must already support the requested imports. */
+  bool enable_dmabuf_import;
+
+  /* Require sync-file export for rendering or import-only submissions.
+   * Independent of DMA-BUF import. Initialization fails if unavailable. */
+  bool enable_render_fence_export;
+
+  /* For DMA-BUF sampling, DEFAULT and ENABLED use supported features on a
+   * Runara-created device. DISABLED opts out. On a borrowed device only
+   * ENABLED permits use and the host must have enabled the Vulkan feature.
+   * Two-plane 4:4:4 sampling also requires sampler YCbCr conversion. */
+  enum rn_vk_feature_t sampler_ycbcr_conversion;
+  enum rn_vk_feature_t ycbcr_2plane_444;
+};
+
 /* Specifies options for Vulkan initialization. */
 struct rn_vk_init_options_t {
   /* Selects managed window presentation or host-owned external images. */
@@ -84,12 +108,7 @@ struct rn_vk_init_options_t {
    */
   VkFormat external_format;
 
-  /* Enable optional Linux DMA-BUF imports if supported by the device. */
-  bool enable_dmabuf_import;
-
-  /* Enable sync-file export for managed or external rendering.
-   * Initialization fails if the device cannot export sync-file semaphores. */
-  bool enable_render_fence_export;
+  struct rn_vk_interop_features_t interop_features;
 
   /* Optional callback after selecting the image and computing its repair
    * region. Texture uploads and acquisitions for the frame can be queued here.
@@ -114,16 +133,13 @@ struct rn_vk_native_handles_t {
   uint32_t         graphics_queue_family;
 };
 
-/* Borrow an existing device and graphics queue. When enable_dmabuf_import is
- * true, runara expects that the device you pass was created with external
- * memory, DRM modifier, foreign queue and sync-file semaphore extensions.
- * The YCbCr flags also expect the respecitve features to be enabled on that
- * device. */
+/* Borrow an existing device and graphics queue. DMA-BUF import requires
+ * external memory, DRM modifier, foreign queue and sync-file semaphore
+ * support. For fence export, enable VK_KHR_external_semaphore_fd with
+ * exportable SYNC_FD semaphores. */
 struct rn_vk_import_options_t {
-  struct rn_vk_native_handles_t handles;
-  bool                          enable_dmabuf_import;
-  bool                          sampler_ycbcr_conversion;
-  bool                          ycbcr_2plane_444;
+  struct rn_vk_native_handles_t   handles;
+  struct rn_vk_interop_features_t interop_features;
 };
 
 struct rn_vk_image_handles_t {
@@ -236,8 +252,10 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
  * This is a correct but blocking synchronization path. */
 rn_result_t rn_vk_wait_for_render(struct rn_state_t *state);
 
-/* Get an exported completion fence of the latest successful rn_end() without
- * waiting. Enable render fence export at initialization. The caller owns
+/* Export the completion fence of the latest submission from rn_end() or
+ * rn_vk_import_end() without waiting. Set
+ * interop_features.enable_render_fence_export at initialization.
+ * Export at most once per submission. The caller owns
  * the returned sync-file fd and must close it. -1 on RN_OK means rendering
  * has already completed. */
 rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
@@ -302,13 +320,9 @@ struct rn_vk_dmabuf_desc_t {
 };
 
 /* Import a writable DMA-BUF as an external Vulkan render target.
- * To use this, initialize your runara state with 
- * rn_vk_init_options_t: 
- *  .mode = RN_VK_TARGET_EXTERNAL,
- *  .target = VK_FORMAT_B8G8R8A8_UNORM,
- *  .enable_dmabuf_import = true. All planes must share one
- *
- * Also set desc->acquire_fence_fd = 1.
+ * Set mode to RN_VK_TARGET_EXTERNAL, external_format to
+ * VK_FORMAT_B8G8R8A8_UNORM and interop_features.enable_dmabuf_import to true.
+ * All planes must share one DMA-BUF. Set desc->acquire_fence_fd to -1.
  *
  * Call between frames. Wait for the previous user of the buffer before
  * selecting it with rn_vk_target_set(). 

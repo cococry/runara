@@ -303,6 +303,13 @@ struct rn_vk_context {
   const char *vert_src;
 };
 
+static VkExternalSemaphoreFeatureFlags
+_sync_file_features(VkInstance instance, VkPhysicalDevice gpu);
+static rn_result_t _export_frame_render_fence(struct rn_vk_context *ctx,
+                                              struct rn_vk_frame   *frame,
+                                              int                  *out_fd);
+static rn_result_t _wait_for_frame_slot(struct rn_vk_context *ctx,
+                                        struct rn_vk_frame   *frame);
 static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx);
 static rn_result_t _upload_staging_span(struct rn_vk_context *ctx, size_t size,
                                         struct rn_vk_staging **out,
@@ -474,6 +481,84 @@ static bool _spirv_valid(struct rn_vk_spirv_t shader) {
          shader.code[0] == UINT32_C(0x07230203);
 }
 
+static VkExternalSemaphoreFeatureFlags
+_sync_file_features(VkInstance instance, VkPhysicalDevice gpu) {
+  PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR properties =
+      (PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR)
+          vkGetInstanceProcAddr(
+              instance, "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR");
+
+  /* borrowed instances can expose just the Vulkan 1.1 core command */
+  if (!properties)
+    properties = (PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR)
+        vkGetInstanceProcAddr(instance,
+                              "vkGetPhysicalDeviceExternalSemaphoreProperties");
+
+  if (!properties)
+    return 0;
+
+  const VkPhysicalDeviceExternalSemaphoreInfo info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+  };
+  VkExternalSemaphoreProperties external = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
+  };
+  properties(gpu, &info, &external);
+  return external.externalSemaphoreFeatures;
+}
+
+static rn_result_t _export_frame_render_fence(struct rn_vk_context *ctx,
+                                              struct rn_vk_frame   *frame,
+                                              int                  *out_fd) {
+  RN_PROFILE_SCOPE();
+  if (!frame->render_fence_pending)
+    return RN_ERROR_BAD_STATE;
+
+  const VkSemaphoreGetFdInfoKHR info = {
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+      .semaphore = frame->render_done,
+      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+  };
+  rn_result_t result =
+      _result(ctx, ctx->get_semaphore_fd(ctx->device, &info, out_fd),
+              "vkGetSemaphoreFdKHR(render complete)");
+
+  if (result == RN_OK)
+    frame->render_fence_pending = false;
+
+  return result;
+}
+
+static rn_result_t _wait_for_frame_slot(struct rn_vk_context *ctx,
+                                        struct rn_vk_frame   *frame) {
+  RN_PROFILE_SCOPE_NAMED("Vulkan: wait for frame fence");
+  rn_result_t result = _result(
+      ctx, vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
+      "vkWaitForFences(frame)");
+
+  if (result != RN_OK)
+    return result;
+
+  if (frame->submission > ctx->completed)
+    ctx->completed = frame->submission;
+
+#ifdef __linux__
+  /* consume an unclaimed signal before we reuse this binary semaphore */
+  if (frame->render_fence_pending) {
+    int fd = -1;
+    result = _export_frame_render_fence(ctx, frame, &fd);
+    if (result != RN_OK)
+      return result;
+
+    if (fd >= 0)
+      close(fd);
+  }
+#endif
+
+  return result;
+}
+
 static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
   struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
@@ -483,11 +568,7 @@ static rn_result_t _prepare_frame_uploads(struct rn_vk_context *ctx) {
 
   /* beginning the frame already waited for this slot */
   if (!ctx->frame_active) {
-    rn_result_t result = _result(
-        ctx,
-        vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
-        "vkWaitForFences(upload slot)");
-
+    rn_result_t result = _wait_for_frame_slot(ctx, frame);
     if (result != RN_OK)
       return result;
   }
@@ -759,17 +840,26 @@ static rn_result_t _create_instance(struct rn_vk_context *ctx) {
   if (ctx->mode == RN_VK_TARGET_MANAGED)
     extensions[extension_count++] = VK_KHR_SURFACE_EXTENSION_NAME;
 
+  /* external targets already use VK_KHR_external_memory on the device */
+  bool external_memory = ctx->mode == RN_VK_TARGET_EXTERNAL;
+  bool external_semaphore = false;
 #ifdef __linux__
-  if (ctx->config.enable_dmabuf_import ||
-      ctx->config.enable_render_fence_export) {
+  external_memory |= options->interop_features.enable_dmabuf_import;
+  external_semaphore = options->interop_features.enable_dmabuf_import ||
+                       options->interop_features.enable_render_fence_export;
+#endif
+
+  if (external_memory || external_semaphore)
     extensions[extension_count++] =
         VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
+
+  if (external_memory)
     extensions[extension_count++] =
         VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME;
+
+  if (external_semaphore)
     extensions[extension_count++] =
         VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME;
-  }
-#endif
 
   for (uint32_t i = 0; i < count; ++i) {
 
@@ -879,7 +969,7 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
   else
     extensions[extension_count++] = VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME;
 
-  if (ctx->config.enable_render_fence_export) {
+  if (ctx->config.interop_features.enable_render_fence_export) {
     extensions[extension_count++] = VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME;
     extensions[extension_count++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
   }
@@ -939,29 +1029,10 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
     if (!_has_device_extensions(ctx, gpu, extensions, extension_count))
       continue;
 
-    if (ctx->config.enable_render_fence_export) {
-      PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR properties =
-          (PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR)
-              vkGetInstanceProcAddr(
-                  ctx->instance,
-                  "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR");
-
-      if (!properties)
-        continue;
-
-      const VkPhysicalDeviceExternalSemaphoreInfo info = {
-          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
-          .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-      };
-      VkExternalSemaphoreProperties external = {
-          .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
-      };
-      properties(gpu, &info, &external);
-
-      if (!(external.externalSemaphoreFeatures &
-            VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT))
-        continue;
-    }
+    if (ctx->config.interop_features.enable_render_fence_export &&
+        !(_sync_file_features(ctx->instance, gpu) &
+          VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT))
+      continue;
 
     VkPhysicalDeviceProperties props = {0};
 
@@ -1061,7 +1132,7 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
   const uint32_t dmabuf_extension_count =
       sizeof(dmabuf_extensions) / sizeof(dmabuf_extensions[0]);
 
-  if (ctx->config.enable_dmabuf_import &&
+  if (ctx->config.interop_features.enable_dmabuf_import &&
       _has_device_extensions(ctx, ctx->physical_device, dmabuf_extensions,
                              dmabuf_extension_count)) {
     for (uint32_t i = 0; i < dmabuf_extension_count; ++i) {
@@ -1103,8 +1174,11 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
       .sType =
           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_YCBCR_2_PLANE_444_FORMATS_FEATURES_EXT};
   const char *extension444 = VK_EXT_YCBCR_2PLANE_444_FORMATS_EXTENSION_NAME;
-  bool        has444 =
-      ctx->dmabuf_enabled &&
+  const struct rn_vk_interop_features_t *features = &ctx->config.interop_features;
+  bool use_ycbcr = ctx->dmabuf_enabled &&
+                   features->sampler_ycbcr_conversion != RN_VK_FEATURE_DISABLED;
+  bool has444 =
+      use_ycbcr && features->ycbcr_2plane_444 != RN_VK_FEATURE_DISABLED &&
       _has_device_extensions(ctx, ctx->physical_device, &extension444, 1);
   bool added444 = false;
   for (uint32_t i = 0; i < extension_count; ++i)
@@ -1119,15 +1193,19 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,
       .pNext = has444 ? &ycbcr444 : NULL,
   };
-  if (ctx->dmabuf_enabled) {
+  if (use_ycbcr) {
     PFN_vkGetPhysicalDeviceFeatures2KHR get_features =
         (PFN_vkGetPhysicalDeviceFeatures2KHR)vkGetInstanceProcAddr(
             ctx->instance, "vkGetPhysicalDeviceFeatures2KHR");
-    VkPhysicalDeviceFeatures2 features = {
+    VkPhysicalDeviceFeatures2 supported = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &ycbcr};
     if (get_features)
-      get_features(ctx->physical_device, &features);
+      get_features(ctx->physical_device, &supported);
+
     ctx->ycbcr_enabled = ycbcr.samplerYcbcrConversion;
+    if (!ctx->ycbcr_enabled)
+      ycbcr444.ycbcr2plane444Formats = VK_FALSE;
+
     ctx->ycbcr_444_enabled = ycbcr444.ycbcr2plane444Formats;
   }
 
@@ -1145,7 +1223,7 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
 
   const VkDeviceCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-      .pNext = ctx->dmabuf_enabled ? &ycbcr : NULL,
+      .pNext = use_ycbcr ? &ycbcr : NULL,
       .queueCreateInfoCount = ctx->queue_family_count,
       .pQueueCreateInfos = queues,
       .enabledExtensionCount = extension_count,
@@ -1160,14 +1238,6 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
 
   if (result != RN_OK)
     return result;
-
-  if (ctx->config.enable_render_fence_export) {
-    ctx->get_semaphore_fd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(
-        ctx->device, "vkGetSemaphoreFdKHR");
-
-    if (!ctx->get_semaphore_fd)
-      return RN_ERROR_BACKEND;
-  }
 
   vkGetDeviceQueue(ctx->device, ctx->queue_family, 0, &ctx->queue);
   return RN_OK;
@@ -1913,6 +1983,20 @@ static void _destroy_frame_commands(struct rn_vk_context *ctx) {
 static rn_result_t _create_frame_commands(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
 
+  if (ctx->config.interop_features.enable_render_fence_export) {
+    ctx->get_semaphore_fd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(
+        ctx->device, "vkGetSemaphoreFdKHR");
+
+    if (!ctx->get_semaphore_fd)
+      return RN_ERROR_BACKEND;
+
+    /* we already checked our own devices during selection */
+    if (ctx->imports_only &&
+        !(_sync_file_features(ctx->instance, ctx->physical_device) &
+          VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT))
+      return RN_ERROR_BACKEND;
+  }
+
   const VkCommandPoolCreateInfo pool_info = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
       .queueFamilyIndex = ctx->queue_family,
@@ -1989,7 +2073,7 @@ static rn_result_t _create_frame_commands(struct rn_vk_context *ctx) {
         return result;
     }
 
-    if (ctx->config.enable_render_fence_export) {
+    if (ctx->config.interop_features.enable_render_fence_export) {
       result = _result(ctx,
                        vkCreateSemaphore(ctx->device, &render_semaphore_info,
                                          NULL, &frame->render_done),
@@ -2054,28 +2138,6 @@ static rn_result_t _prepare_frame_waits(struct rn_vk_context *ctx,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
   }
   return RN_OK;
-}
-
-static rn_result_t _export_frame_render_fence(struct rn_vk_context *ctx,
-                                              struct rn_vk_frame   *frame,
-                                              int                  *out_fd) {
-  RN_PROFILE_SCOPE();
-  if (!frame->render_fence_pending)
-    return RN_ERROR_BAD_STATE;
-
-  const VkSemaphoreGetFdInfoKHR info = {
-      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
-      .semaphore = frame->render_done,
-      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-  };
-  rn_result_t result =
-      _result(ctx, ctx->get_semaphore_fd(ctx->device, &info, out_fd),
-              "vkGetSemaphoreFdKHR(render complete)");
-
-  if (result == RN_OK)
-    frame->render_fence_pending = false;
-
-  return result;
 }
 
 static rn_result_t _cancel_frame(struct rn_vk_context *ctx, rn_result_t error) {
@@ -2163,33 +2225,9 @@ static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
   }
 
   struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
-  {
-    RN_PROFILE_SCOPE_NAMED("Vulkan: wait for frame fence");
-    result = _result(
-        ctx,
-        vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX),
-        "vkWaitForFences(frame)");
-  }
-
+  result = _wait_for_frame_slot(ctx, frame);
   if (result != RN_OK)
     return result;
-
-  if (frame->submission > ctx->completed)
-    ctx->completed = frame->submission;
-
-#ifdef __linux__
-  if (frame->render_fence_pending) {
-    /* we consume an unclaimed signal before reusing this binary semaphore. */
-    int fd = -1;
-    result = _export_frame_render_fence(ctx, frame, &fd);
-
-    if (result != RN_OK)
-      return result;
-
-    if (fd >= 0)
-      close(fd);
-  }
-#endif
 
   /* reuse descriptor storage only after the frame slot's fence has signaled */
   for (size_t i = 0; i < ctx->pipeline_count; ++i) {
@@ -2554,7 +2592,7 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
     surface->swap_images[surface->image_index].submission = frame->submission;
   }
 
-  frame->render_fence_pending = ctx->config.enable_render_fence_export;
+  frame->render_fence_pending = frame->render_done != VK_NULL_HANDLE;
 
   _dmabuf_release_pending(ctx);
   ctx->frame_submitted = true;
@@ -4212,7 +4250,7 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t    *impl,
     return false;
 
 #ifndef __linux__
-  if (options->enable_render_fence_export)
+  if (options->interop_features.enable_render_fence_export)
     return false;
 #endif
 
@@ -4384,11 +4422,17 @@ failed:
 
 bool rn_vk_import_backend(struct rn_state_t                   *state,
                           const struct rn_vk_import_options_t *options) {
-  const struct rn_vk_native_handles_t *handles = &options->handles;
+  const struct rn_vk_native_handles_t   *handles = &options->handles;
+  const struct rn_vk_interop_features_t *features = &options->interop_features;
   if (!handles->instance || !handles->physical_device || !handles->device ||
       !handles->graphics_queue ||
       handles->graphics_queue_family == VK_QUEUE_FAMILY_IGNORED)
     return false;
+
+#ifndef __linux__
+  if (features->enable_render_fence_export || features->enable_dmabuf_import)
+    return false;
+#endif
 
   struct rn_allocator_t *alloc = &state->allocator;
   struct rn_vk_context  *ctx = alloc->alloc(sizeof(*ctx), alloc->ctx);
@@ -4406,9 +4450,12 @@ bool rn_vk_import_backend(struct rn_state_t                   *state,
   ctx->device = handles->device;
   ctx->queue = handles->graphics_queue;
   ctx->queue_family = handles->graphics_queue_family;
-  ctx->dmabuf_enabled = options->enable_dmabuf_import;
-  ctx->ycbcr_enabled = options->sampler_ycbcr_conversion;
-  ctx->ycbcr_444_enabled = options->ycbcr_2plane_444;
+  ctx->config.interop_features = *features;
+  ctx->dmabuf_enabled = features->enable_dmabuf_import;
+  ctx->ycbcr_enabled = ctx->dmabuf_enabled &&
+                       features->sampler_ycbcr_conversion == RN_VK_FEATURE_ENABLED;
+  ctx->ycbcr_444_enabled = ctx->ycbcr_enabled &&
+                           features->ycbcr_2plane_444 == RN_VK_FEATURE_ENABLED;
   vkGetPhysicalDeviceProperties(ctx->physical_device, &ctx->properties);
 
   state->backend = _rn_vk_dispatch;
@@ -4421,7 +4468,7 @@ bool rn_vk_import_backend(struct rn_state_t                   *state,
   };
   if (vmaCreateAllocator(&vma_info, &ctx->vma) != VK_SUCCESS ||
       _create_frame_commands(ctx) != RN_OK || _dmabuf_init(ctx) != RN_OK ||
-      (options->enable_dmabuf_import && !ctx->dmabuf_enabled)) {
+      (features->enable_dmabuf_import && !ctx->dmabuf_enabled)) {
     rn_vk_backend_fini(&state->backend, alloc);
     return false;
   }
@@ -4555,13 +4602,14 @@ rn_result_t rn_vk_import_begin(struct rn_state_t *state) {
   struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
   if (!frame->uploads_pending && !ctx->acquired_count) {
     /* A previously uploaded SHM image needs no new acquire submission. */
-    VkResult status =
-        vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX);
-    if (status != VK_SUCCESS)
-      return _result(ctx, status, "vkWaitForFences(import slot)");
+    rn_result_t result = _wait_for_frame_slot(ctx, frame);
+    if (result != RN_OK)
+      return result;
+
     ctx->frame_active = state->renderer.frame_active = true;
     return RN_OK;
   }
+
   rn_result_t result = _prepare_frame_uploads(ctx);
   if (result != RN_OK)
     return result;
@@ -4619,6 +4667,8 @@ rn_result_t rn_vk_import_end(struct rn_state_t *state) {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = 1,
         .pCommandBuffers = &frame->command,
+        .signalSemaphoreCount = frame->render_done ? 1u : 0u,
+        .pSignalSemaphores = frame->render_done ? &frame->render_done : NULL,
     };
     status = vkQueueSubmit(ctx->queue, 1, &submit, frame->fence);
   }
@@ -4626,7 +4676,9 @@ rn_result_t rn_vk_import_end(struct rn_state_t *state) {
     ctx->fatal = true;
     return _result(ctx, status, "Vulkan import release");
   }
+
   _dmabuf_release_pending(ctx);
+  frame->render_fence_pending = frame->render_done != VK_NULL_HANDLE;
   frame->submission = ++ctx->submitted;
   ctx->frame_submitted = true;
   ctx->frame_active = false;
@@ -5069,8 +5121,8 @@ rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
   if (!ctx)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  if (!ctx->config.enable_render_fence_export || ctx->frame_active ||
-      ctx->fatal || !ctx->frame_submitted)
+  if (!ctx->get_semaphore_fd || ctx->frame_active || ctx->fatal ||
+      !ctx->frame_submitted)
     return RN_ERROR_BAD_STATE;
 
   uint32_t last =
@@ -5665,11 +5717,6 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
       ctx->device, "vkGetMemoryFdPropertiesKHR");
   ctx->import_semaphore_fd = (PFN_vkImportSemaphoreFdKHR)vkGetDeviceProcAddr(
       ctx->device, "vkImportSemaphoreFdKHR");
-  PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR semaphore_properties =
-      (PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR)
-          vkGetInstanceProcAddr(
-              ctx->instance,
-              "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR");
 
   if (ctx->imports_only) {
     /* Vulkan 1.1 promotes these instance commands to core. */
@@ -5681,26 +5728,13 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
       ctx->image_properties = (PFN_vkGetPhysicalDeviceImageFormatProperties2KHR)
           vkGetInstanceProcAddr(ctx->instance,
                                 "vkGetPhysicalDeviceImageFormatProperties2");
-    if (!semaphore_properties)
-      semaphore_properties =
-          (PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR)
-              vkGetInstanceProcAddr(
-                  ctx->instance,
-                  "vkGetPhysicalDeviceExternalSemaphoreProperties");
   }
+
   if (!ctx->format_properties || !ctx->image_properties ||
-      !ctx->fd_properties || !ctx->import_semaphore_fd || !semaphore_properties)
+      !ctx->fd_properties || !ctx->import_semaphore_fd)
     return RN_ERROR_BACKEND;
 
-  const VkPhysicalDeviceExternalSemaphoreInfo semaphore_info = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
-      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-  };
-  VkExternalSemaphoreProperties semaphore_props = {
-      .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
-  };
-  semaphore_properties(ctx->physical_device, &semaphore_info, &semaphore_props);
-  if (!(semaphore_props.externalSemaphoreFeatures &
+  if (!(_sync_file_features(ctx->instance, ctx->physical_device) &
         VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT)) {
     ctx->dmabuf_enabled = false;
     return RN_OK;
