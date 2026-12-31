@@ -27,6 +27,8 @@ runara_sources = [
   'src/backend.c',
   'src/renderer.c',
   'src/damage.c',
+  'src/surface.c',
+  'src/interop.c',
 ]
 
 runara_inc = include_directories('include')

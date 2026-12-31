@@ -146,8 +146,8 @@ struct rn_vk_image_handles_t {
   uint32_t                 packed_yuv;
 };
 
-/* Borrow native resources of a dedicated image until rn_texture_release(). */
-rn_result_t rn_vk_image_get_handles(struct rn_state_t            *state,
+/* Borrow native resources of a dedicated image until rn_image_release(). */
+rn_result_t rn_vk_image_get_handles(const struct rn_state_t      *state,
                                     const struct rn_image_t      *image,
                                     struct rn_vk_image_handles_t *handles);
 
@@ -176,50 +176,20 @@ struct rn_vk_external_target_desc_t {
   VkFormat format;
   uint32_t width;
   uint32_t height;
-  /* Specifies whether or not to create a VK_QUEUE_FAMILY_FOREIGN_EXT queue for
-   * the external render target. */
+  /* Transfer ownership to VK_QUEUE_FAMILY_FOREIGN_EXT instead of EXTERNAL. */
   bool foreign;
 };
 
-struct rn_state_t;
-
-/* Opaque Runara object owning a native VkSurfaceKHR and its swapchain. */
-struct rn_vk_managed_surface_t;
-
-/* Creates a managed window target and selects it for rendering.
- * Targets share VK_FORMAT_B8G8R8A8_UNORM. Runara destroys remaining targets
- * at shutdown. Callback user data must remain valid until target destruction.
- * A zero-sized window gets its swapchain when its framebuffer becomes nonzero.
- */
-rn_result_t
-rn_vk_surface_create(struct rn_state_t                 *state,
-                     const struct rn_vk_surface_impl_t *impl,
-                     struct rn_vk_managed_surface_t   **out_managed_surface);
-
-/* Requires a Vulkan state in managed mode. Selects a Runara managed target (a
- * rn_vk_managed_surface_t) to render to. Call this before rn_begin().
- * This only assigns a pointer. NULL deselects the target.
- */
-void rn_vk_surface_set_current(struct rn_state_t              *state,
-                               struct rn_vk_managed_surface_t *managed_surface);
-
-/* Destroys the Runara target, its swapchain and its native VkSurfaceKHR.
- * Call between frames, before destroying the native window.
- */
-rn_result_t
-rn_vk_surface_destroy(struct rn_state_t              *state,
-                      struct rn_vk_managed_surface_t *managed_surface);
-
-/* Reports whether managed Vulkan presentation can include damage regions
- * when damage tracking is enabled.
- */
-bool rn_vk_incremental_present_enabled(struct rn_state_t *state);
-
-/* Reports after rn_end whether Vulkan accepted a presentation with damage
- * regions for that frame. Note that the presentation engine can ignore these
- * hints.
- */
-bool rn_vk_frame_presented_with_damage(struct rn_state_t *state);
+/* Create and select one surface per output. In managed mode Runara owns
+ * the VkSurfaceKHR and swapchain. Keep callback data alive until destruction.
+ * A zero-sized window gets a swapchain when its size becomes nonzero.
+ *
+ * In external mode pass NULL for impl and use rn_vk_target_set() to rotate
+ * images on the selected surface. They share its damage history. A surface
+ * is optional for external rendering without damage tracking. */
+rn_result_t rn_vk_surface_create(struct rn_state_t                 *state,
+                                 const struct rn_vk_surface_impl_t *impl,
+                                 struct rn_surface_t              **out);
 
 /* Returns all Vulkan native handles managed by Runara. */
 rn_result_t
@@ -233,8 +203,8 @@ rn_vk_target_register(struct rn_state_t                         *state,
                       const struct rn_vk_external_target_desc_t *desc,
                       rn_vk_target_handle_t                     *out_target);
 
-/* Sets the current external Vulkan render target. Vulkan must have been
- * initialized with .mode = RN_VK_TARGET_EXTERNAL for this. */
+/* Select an external image for the current surface. Pass RN_VK_INVALID_TARGET
+ * to deselect the image. Call between frames in RN_VK_TARGET_EXTERNAL mode. */
 rn_result_t rn_vk_target_set(struct rn_state_t    *state,
                              rn_vk_target_handle_t target);
 
@@ -247,15 +217,6 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
  * This is a correct but blocking synchronization path. */
 rn_result_t rn_vk_wait_for_render(struct rn_state_t *state);
 
-/* Export the completion fence of the latest submission from rn_end() or
- * rn_vk_import_end() without waiting. Set
- * interop_features.enable_render_fence_export at initialization.
- * Export at most once per submission. The caller owns
- * the returned sync-file fd and must close it. -1 on RN_OK means rendering
- * has already completed. */
-rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
-                                      int               *out_sync_file_fd);
-
 /* Nonblocking rendering completion query, called between frames. Submission
  * IDs start at 1; 0 means no submissions. Every ID <= last_completed has
  * finished GPU execution. */
@@ -267,51 +228,17 @@ rn_result_t rn_vk_submission_status(struct rn_state_t *state,
  * Runara creates/destroys its view and sampler, but not the VkImage/memory.
  * The caller must make the image SHADER_READ_ONLY_OPTIMAL and provide the
  * required acquire synchronization before drawing it.
- * rn_texture_release() releases the Runara wrapper, not the borrowed image.
+ * rn_image_release() releases the Runara wrapper, not the borrowed image.
  */
-rn_result_t rn_image_from_vk_image(struct rn_state_t *state, VkImage image,
-                                   VkFormat format, uint32_t width,
-                                   uint32_t           height,
-                                   struct rn_image_t *out_image);
-
-#define RN_VK_DMABUF_MAX_PLANES 4
+rn_result_t rn_vk_image_from_native(struct rn_state_t *state, VkImage image,
+                                    VkFormat format, uint32_t width,
+                                    uint32_t           height,
+                                    struct rn_image_t *out_image);
 
 struct rn_vk_dmabuf_format_t {
   uint32_t format;
   uint64_t modifier;
   uint32_t plane_count;
-};
-
-struct rn_vk_dmabuf_plane_t {
-  int      fd;
-  uint32_t offset, stride;
-};
-
-/* Zero-initialized YUV metadata selects BT.601, narrow range and a
- * driver-supported chroma location. RGB imports ignore these fields. */
-enum rn_vk_ycbcr_model_t {
-  RN_VK_YCBCR_BT601,
-  RN_VK_YCBCR_BT709,
-  RN_VK_YCBCR_BT2020
-};
-enum rn_vk_ycbcr_range_t { RN_VK_YCBCR_NARROW, RN_VK_YCBCR_FULL };
-enum rn_vk_chroma_location_t {
-  RN_VK_CHROMA_AUTO,
-  RN_VK_CHROMA_COSITED,
-  RN_VK_CHROMA_MIDPOINT
-};
-
-struct rn_vk_dmabuf_desc_t {
-  uint32_t                    width, height, format;
-  uint64_t                    modifier;
-  uint32_t                    plane_count;
-  struct rn_vk_dmabuf_plane_t planes[RN_VK_DMABUF_MAX_PLANES];
-  /* Borrowed sync-file fd, or -1 to wait on implicit DMA-BUF fences. */
-  int                          acquire_fence_fd;
-  bool                         premultiplied;
-  enum rn_vk_ycbcr_model_t     ycbcr_model;
-  enum rn_vk_ycbcr_range_t     ycbcr_range;
-  enum rn_vk_chroma_location_t chroma_x, chroma_y;
 };
 
 /* Import a writable DMA-BUF as an external Vulkan render target.
@@ -325,50 +252,12 @@ struct rn_vk_dmabuf_desc_t {
  * Runara owns the imported image and memory until rn_vk_target_unregister()
  * or rn_state_fini(). Sampling options are ignored.
  */
-rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t                *state,
-                                     const struct rn_vk_dmabuf_desc_t *desc,
-                                     rn_vk_target_handle_t *out_target);
+rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t             *state,
+                                     const struct rn_dmabuf_desc_t *desc,
+                                     rn_vk_target_handle_t         *out_target);
 
 /* Return a borrowed DMABUF format table, valid until rn_state_fini.
  * An empty table means that DMA-BUF import is unavailable. */
 rn_result_t rn_vk_dmabuf_formats(struct rn_state_t                   *state,
                                  const struct rn_vk_dmabuf_format_t **formats,
                                  size_t                              *count);
-
-/* Import a DMABUF image (call this only before rn_begin), borrowing all input
- * fds. Initialize image to zero for a new import, or pass an existing imported
- * image to acquire it for another frame without reallocating its GPU storage.
- */
-rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
-                                    const struct rn_vk_dmabuf_desc_t *desc,
-                                    struct rn_image_t                *image);
-
-/* Reacquire a previously imported image without revalidating its descriptor.
- * This is the fastest way to update a DMABUF that changed only its data. */
-rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t       *state,
-                                       const struct rn_image_t *image,
-                                       int acquire_fence_fd);
-
-/* Native-endian ARGB8888/XRGB8888 SHM data. The caller retains data ownership.
- * Damaged pixels are copied into frame-owned staging memory in
- * rn_vk_image_upload_shm().
- */
-struct rn_vk_shm_desc_t {
-  uint32_t    width, height, stride;
-  const void *data;
-  size_t      size;
-  bool        opaque;
-};
-
-/* Create a dedicated SHM image (if the image param is zero inited), or update
- * its damaged regions. NULL regions upload the whole image. A new image
- * requires a full upload. Call before rn_begin(); copies and rendering share
- * one submission. Staging storage is recycled only after that submission
- * finishes. Format, opacity and dimensions must remain unchanged for an
- * existing image.
- */
-rn_result_t rn_vk_image_upload_shm(struct rn_state_t             *state,
-                                   const struct rn_vk_shm_desc_t *desc,
-                                   const struct rn_box_u32_t     *regions,
-                                   size_t                         region_count,
-                                   struct rn_image_t             *image);

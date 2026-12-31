@@ -68,7 +68,7 @@ int main(void) {
     return EXIT_FAILURE;
   }
 
-  struct rn_vk_managed_surface_t *managed_surface = NULL;
+  struct rn_surface_t *managed_surface = NULL;
 
   if (rn_vk_surface_create(state, &surface_impl, &managed_surface) != RN_OK) {
     rn_state_fini(state);
@@ -76,8 +76,6 @@ int main(void) {
     glfwTerminate();
     return EXIT_FAILURE;
   }
-
-  rn_vk_surface_set_current(state, managed_surface);
 
   while (!glfwWindowShouldClose(window)) {
     glfwPollEvents();

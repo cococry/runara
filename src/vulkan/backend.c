@@ -39,6 +39,7 @@
 #include <string.h>
 
 #ifdef __linux__
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #include <vk_mem_alloc.h>
@@ -95,12 +96,10 @@ struct rn_vk_texture {
   bool                       borrowed;
   bool                       alive;
   bool                       dmabuf, acquired;
-  VkDeviceMemory             dmabuf_memory[RN_VK_DMABUF_MAX_PLANES];
-  int                        dmabuf_fd[RN_VK_DMABUF_MAX_PLANES];
+  VkDeviceMemory             dmabuf_memory[RN_DMABUF_MAX_PLANES];
+  int                        dmabuf_fd[RN_DMABUF_MAX_PLANES];
   uint32_t                   dmabuf_memory_count;
   int                        acquire_fd;
-  uint64_t                   dmabuf_device, dmabuf_inode;
-  struct rn_vk_dmabuf_desc_t dmabuf_desc;
 };
 
 struct rn_vk_descriptor_page {
@@ -168,7 +167,13 @@ struct rn_vk_swap_image {
   uint64_t                    submission;
 };
 
-struct rn_vk_managed_surface_t {
+struct rn_vk_output {
+  struct rn_surface_t   base;
+  rn_vk_target_handle_t target;
+};
+
+struct rn_vk_surface {
+  struct rn_surface_t             base;
   VkSurfaceKHR                    vk_surface;
   VkSwapchainKHR                  swapchain;
   VkQueue                         present_queue;
@@ -181,7 +186,6 @@ struct rn_vk_managed_surface_t {
   bool                            resize_pending;
   bool                            damage_valid;
   struct rn_vk_surface_impl_t     impl;
-  struct rn_vk_managed_surface_t *next;
 };
 
 struct rn_vk_staging {
@@ -224,8 +228,8 @@ struct rn_vk_context {
   VkInstance instance;
 
   /* created surfaces and the surface currently rendered to */
-  struct rn_vk_managed_surface_t *current_surface;
-  struct rn_vk_managed_surface_t *surfaces;
+  struct rn_vk_surface *current_surface;
+  rn_vk_target_handle_t default_target;
 
   uint32_t queue_family_count;
   VkFormat swap_format;
@@ -416,7 +420,8 @@ static rn_result_t
             _write_texture_array_layer(void                                  *backend_ctx,
                                        const struct rn_texture_array_write_t *write,
                                        const void *pixels, size_t size);
-static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle);
+static rn_result_t _destroy_texture(void               *backend_ctx,
+                                    rn_texture_handle_t handle);
 static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
                                 rn_texture_handle_t handle);
 static rn_result_t _begin_upload(struct rn_vk_context *ctx);
@@ -446,9 +451,42 @@ static rn_result_t _descriptor_for_draw(struct rn_vk_context  *ctx,
 rn_result_t _compile_shader(struct rn_vk_context *ctx, const char *glsl,
                             VkShaderStageFlagBits stage, uint32_t **spv,
                             size_t *spv_size);
+static rn_result_t _release_texture(struct rn_state_t  *state,
+                                    rn_texture_handle_t handle);
+static rn_result_t _destroy_surface(void                *backend_ctx,
+                                    struct rn_surface_t *base, bool shutdown);
+static rn_result_t _export_fence(struct rn_state_t *state, int *fd);
+static rn_result_t _upload_shm(struct rn_state_t          *state,
+                               const struct rn_shm_desc_t *desc,
+                               const struct rn_box_u32_t  *regions,
+                               size_t region_count, struct rn_image_t *image);
+#ifdef __linux__
+static rn_result_t _from_dmabuf(struct rn_state_t             *state,
+                                const struct rn_dmabuf_desc_t *desc,
+                                struct rn_image_t             *image);
+static rn_result_t _acquire_dmabuf(struct rn_state_t       *state,
+                                   const struct rn_image_t *image, int fd);
+#endif
+
 static bool _spirv_valid(struct rn_vk_spirv_t shader);
 
+#ifdef __linux__
+static rn_result_t _dmabuf_create(struct rn_vk_context          *ctx,
+                                  const struct rn_dmabuf_desc_t *desc,
+                                  const struct stat             *stat,
+                                  struct rn_image_t             *image);
+static rn_result_t _dmabuf_acquire(struct rn_vk_context *ctx,
+                                   rn_texture_handle_t handle, int fence_fd);
+#endif
+
 static const struct rn_backend_impl_t _rn_vk_dispatch = {
+    .destroy_surface = _destroy_surface,
+    .export_fence = _export_fence,
+    .upload_shm = _upload_shm,
+#ifdef __linux__
+    .from_dmabuf = _from_dmabuf,
+    .acquire_dmabuf = _acquire_dmabuf,
+#endif
     .begin_frame = _begin_frame,
     .clear_color = _clear_color,
     .clear_color_buffer = _clear_color_buffer,
@@ -467,9 +505,215 @@ static const struct rn_backend_impl_t _rn_vk_dispatch = {
     .create_texture_array = _create_texture_array,
     .write_texture_array_layer = _write_texture_array_layer,
     .write_texture = _write_texture,
-    .destroy_texture = _destroy_texture,
+    .destroy_texture = _release_texture,
     .set_texture = _set_texture,
 };
+
+static rn_result_t _release_texture(struct rn_state_t  *state,
+                                    rn_texture_handle_t handle) {
+  return _destroy_texture(state->backend.ctx, handle);
+}
+
+static rn_result_t _destroy_surface(void                *backend_ctx,
+                                    struct rn_surface_t *base, bool shutdown) {
+  struct rn_vk_context *ctx = backend_ctx;
+  if (ctx->mode == RN_VK_TARGET_EXTERNAL)
+    return RN_OK;
+
+  /* shutdown already waited for all swapchains */
+  if (!shutdown) {
+    rn_result_t result = _result(ctx, vkDeviceWaitIdle(ctx->device),
+                                 "vkDeviceWaitIdle(surface)");
+    if (result != RN_OK)
+      return result;
+  }
+
+  struct rn_vk_surface *surface = (struct rn_vk_surface *)base;
+  struct rn_vk_surface *previous = ctx->current_surface;
+  ctx->current_surface = surface;
+  _destroy_swapchain(ctx);
+  vkDestroySurfaceKHR(ctx->instance, surface->vk_surface, NULL);
+  ctx->current_surface = previous == surface ? NULL : previous;
+  return RN_OK;
+}
+
+static rn_result_t _export_fence(struct rn_state_t *state, int *fd) {
+  struct rn_vk_context *ctx = state->backend.ctx;
+  if (!ctx->get_semaphore_fd || ctx->fatal || !ctx->frame_submitted)
+    return RN_ERROR_BAD_STATE;
+
+  uint32_t last =
+      (ctx->frame_index + RN_VK_FRAMES_IN_FLIGHT - 1) % RN_VK_FRAMES_IN_FLIGHT;
+  return _export_frame_render_fence(ctx, &ctx->frames[last], fd);
+}
+
+static rn_result_t _upload_shm(struct rn_state_t          *state,
+                               const struct rn_shm_desc_t *desc,
+                               const struct rn_box_u32_t  *regions,
+                               size_t region_count, struct rn_image_t *image) {
+  RN_PROFILE_SCOPE();
+  struct rn_vk_context *ctx = state->backend.ctx;
+
+  if (ctx->fatal)
+    return RN_ERROR_BAD_STATE;
+
+  bool        create = !image->width;
+  rn_result_t result;
+
+  if (create) {
+    rn_texture_handle_t handle;
+    result = _create_texture_internal(ctx, desc->width, desc->height, 1, false,
+                                      true, desc->opaque, NULL, 0, &handle);
+
+    if (result != RN_OK)
+      return result;
+
+    *image = (struct rn_image_t){.storage = RN_IMAGE_DEDICATED,
+                                 .texture = handle,
+                                 .width = desc->width,
+                                 .height = desc->height,
+                                 .uv = {0, 0, 1, 1},
+                                 .opaque = desc->opaque,
+                                 .premultiplied = true};
+  }
+
+  struct rn_vk_texture *texture = _texture(ctx, image->texture);
+
+  if (image->storage != RN_IMAGE_DEDICATED || !texture || !texture->shm ||
+      texture->width != desc->width || texture->height != desc->height ||
+      texture->shm_opaque != desc->opaque)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (!region_count)
+    return RN_OK;
+
+  result = _prepare_frame_uploads(ctx);
+
+  if (result != RN_OK) {
+    if (create)
+      rn_image_release(state, image);
+
+    return result;
+  }
+
+  struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
+  bool                copied = false;
+
+  for (size_t i = 0; i < region_count; i++) {
+    const struct rn_box_u32_t *box = &regions[i];
+    size_t                     row = (size_t)box->width * 4;
+    size_t                     size = row * box->height;
+    size_t                     reserved;
+    struct rn_vk_staging      *staging;
+    result = _upload_staging_span(ctx, size, &staging, &reserved);
+
+    if (result != RN_OK)
+      break;
+
+    size_t         offset = staging->used;
+    uint8_t       *dst = (uint8_t *)staging->mapped + offset;
+    const uint8_t *src = (const uint8_t *)desc->data +
+                         (size_t)box->y * desc->stride + (size_t)box->x * 4;
+
+    if (desc->stride == row) {
+      memcpy(dst, src, size);
+    } else {
+      for (uint32_t y = 0; y < box->height; y++) {
+        memcpy(dst, src, row);
+        dst += row;
+        src += desc->stride;
+      }
+    }
+
+    result = _result(
+        ctx, vmaFlushAllocation(ctx->vma, staging->allocation, offset, size),
+        "vmaFlushAllocation(shm staging)");
+
+    if (result != RN_OK)
+      break;
+
+    if (!copied) {
+      _shm_barrier(ctx, texture, true);
+      copied = true;
+    }
+
+    const VkBufferImageCopy copy = {
+        .bufferOffset = offset,
+        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                             .layerCount = 1},
+        .imageOffset = {(int32_t)box->x, (int32_t)box->y, 0},
+        .imageExtent = {box->width, box->height, 1},
+    };
+    vkCmdCopyBufferToImage(frame->upload_command, staging->buffer,
+                           texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           1, &copy);
+    staging->used += reserved;
+  }
+
+  if (copied) {
+    _shm_barrier(ctx, texture, false);
+    texture->shm_initialized = true;
+  }
+
+  if (create && result != RN_OK)
+    rn_image_release(state, image);
+
+  return result;
+}
+
+#ifdef __linux__
+static rn_result_t _from_dmabuf(struct rn_state_t             *state,
+                                const struct rn_dmabuf_desc_t *desc,
+                                struct rn_image_t             *image) {
+  struct rn_vk_context *ctx = state->backend.ctx;
+  if (ctx->fatal)
+    return RN_ERROR_BAD_STATE;
+
+  if (!ctx->dmabuf_enabled)
+    return RN_ERROR_BACKEND;
+
+  if (desc->width > ctx->properties.limits.maxImageDimension2D ||
+      desc->height > ctx->properties.limits.maxImageDimension2D)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  size_t i = 0;
+  for (; i < ctx->dmabuf_format_count; i++) {
+    const struct rn_vk_dmabuf_format_t *format = &ctx->dmabuf_formats[i];
+    if (format->format == desc->format && format->modifier == desc->modifier &&
+        format->plane_count == desc->plane_count)
+      break;
+  }
+
+  struct stat backing;
+  if (i == ctx->dmabuf_format_count || fstat(desc->planes[0].fd, &backing) < 0)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  rn_result_t result = _dmabuf_create(ctx, desc, &backing, image);
+  if (result != RN_OK)
+    return result;
+
+  result = _dmabuf_acquire(ctx, image->texture, desc->acquire_fence_fd);
+  if (result != RN_OK) {
+    _destroy_texture(ctx, image->texture);
+    memset(image, 0, sizeof(*image));
+  }
+
+  return result;
+}
+
+static rn_result_t _acquire_dmabuf(struct rn_state_t       *state,
+                                   const struct rn_image_t *image, int fd) {
+  struct rn_vk_context *ctx = state->backend.ctx;
+  if (ctx->fatal)
+    return RN_ERROR_BAD_STATE;
+
+  struct rn_vk_texture *texture = _texture(ctx, image->texture);
+  if (!texture || !texture->dmabuf)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  return _dmabuf_acquire(ctx, image->texture, fd);
+}
+#endif
 
 static bool _spirv_valid(struct rn_vk_spirv_t shader) {
   if (!shader.code)
@@ -1442,18 +1686,18 @@ static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
     return;
 
   if (!prepared) {
-    const struct rn_vk_managed_surface_t *surface = ctx->current_surface;
+    const struct rn_vk_surface *surface = ctx->current_surface;
     rn_damage_prepare(damage, extent.width, extent.height,
                       surface && !surface->damage_valid);
     if (x || y || width != extent.width || height != extent.height) {
-      damage->frame_target->history.count = 0;
+      damage->frame_target->history->count = 0;
       rn_damage_region_full(&damage->scene, extent.width, extent.height);
       damage->repair = damage->scene;
     }
   }
 
   if (!rn_damage_region_is_full(&damage->repair, extent.width, extent.height) &&
-      !rn_damage_history_repair_submission(&damage->frame_target->history,
+      !rn_damage_history_repair_submission(damage->frame_target->history,
                                            &damage->repair, submission))
     rn_damage_region_full(&damage->repair, extent.width, extent.height);
 
@@ -1475,7 +1719,7 @@ static void _prepare_damage(struct rn_vk_context *ctx, uint32_t x, uint32_t y,
 
 static void _transition_swap_image(struct rn_vk_context *ctx, VkCommandBuffer cmd,
                                    bool present) {
-  const struct rn_vk_managed_surface_t *surface = ctx->current_surface;
+  const struct rn_vk_surface *surface = ctx->current_surface;
   const VkImageLayout color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   const VkImageLayout previous = ctx->damage.rects
                                      ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
@@ -1603,7 +1847,7 @@ static void _destroy_external_targets(struct rn_vk_context *ctx) {
 
 static void _destroy_swapchain(struct rn_vk_context *ctx) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_managed_surface_t *surface = ctx->current_surface;
+  struct rn_vk_surface *surface = ctx->current_surface;
 
   for (uint32_t i = 0; i < surface->swap_image_count; ++i) {
     struct rn_vk_swap_image *image = &surface->swap_images[i];
@@ -1635,7 +1879,7 @@ static rn_result_t _create_swapchain(struct rn_vk_context *ctx,
                                      uint32_t              requested_width,
                                      uint32_t              requested_height) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_managed_surface_t *surface = ctx->current_surface;
+  struct rn_vk_surface *surface = ctx->current_surface;
 
   if (!requested_width || !requested_height)
     return RN_ERROR_BAD_STATE;
@@ -2143,7 +2387,7 @@ static rn_result_t _prepare_frame_waits(struct rn_vk_context *ctx,
 static rn_result_t _cancel_frame(struct rn_vk_context *ctx, rn_result_t error) {
   _dmabuf_release_pending(ctx);
   if (ctx->damage_state && ctx->damage_state->frame_target)
-    ctx->damage_state->frame_target->history.count = 0;
+    ctx->damage_state->frame_target->history->count = 0;
 
   if (!ctx->current_surface)
     return error;
@@ -2173,12 +2417,21 @@ static rn_result_t _cancel_frame(struct rn_vk_context *ctx, rn_result_t error) {
 static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
                                 uint32_t y, uint32_t width, uint32_t height) {
   RN_PROFILE_SCOPE();
-  struct rn_vk_context           *ctx = backend->ctx;
-  struct rn_vk_managed_surface_t *surface = ctx ? ctx->current_surface : NULL;
-
-  if (!ctx || ctx->frame_active || ctx->fatal ||
-      (ctx->mode == RN_VK_TARGET_MANAGED && !surface) || !width || !height)
+  struct rn_vk_context *ctx = backend->ctx;
+  if (!ctx || ctx->frame_active || ctx->fatal || !width || !height)
     return RN_ERROR_BAD_STATE;
+
+  struct rn_vk_surface *surface = NULL;
+  if (ctx->mode == RN_VK_TARGET_MANAGED) {
+    surface = (struct rn_vk_surface *)backend->surface;
+    if (!surface)
+      return RN_ERROR_BAD_STATE;
+  } else {
+    struct rn_vk_output *output = (struct rn_vk_output *)backend->surface;
+    ctx->active_target = output ? output->target : ctx->default_target;
+  }
+
+  ctx->current_surface = surface;
 
   rn_result_t result;
   uint32_t    framebuffer_width = width, framebuffer_height = height;
@@ -2326,7 +2579,7 @@ static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
   _prepare_damage(ctx, x, y, width, height, extent, submission,
                   damage_prepared);
   if (backend->prepare_frame) {
-    result = rn_backend_prepare_frame(backend);
+    result = backend->prepare_frame(backend->prepare_user);
     if (result != RN_OK)
       return _cancel_frame(ctx, result);
   }
@@ -2469,7 +2722,7 @@ static rn_result_t _clear_color_buffer(void *backend_ctx) {
 static rn_result_t _end_frame(void *backend_ctx, bool valid) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context           *ctx = backend_ctx;
-  struct rn_vk_managed_surface_t *surface = ctx ? ctx->current_surface : NULL;
+  struct rn_vk_surface           *surface = ctx ? ctx->current_surface : NULL;
 
   if (!ctx || !ctx->frame_active)
     return RN_ERROR_BAD_STATE;
@@ -2599,14 +2852,14 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
   ctx->frame_index = (ctx->frame_index + 1) % RN_VK_FRAMES_IN_FLIGHT;
 
   struct rn_damage_state_t  *damage_state = ctx->damage_state;
-  struct rn_damage_target_t *damage_target =
+  struct rn_surface_t       *damage_target =
       damage_state ? damage_state->frame_target : NULL;
   if (damage_target && !valid)
-    damage_target->history.count = 0;
+    damage_target->history->count = 0;
 
   if (ctx->mode == RN_VK_TARGET_EXTERNAL) {
     if (damage_target && valid)
-      rn_damage_history_save(&damage_target->history, &damage_state->scene,
+      rn_damage_history_save(damage_target->history, &damage_state->scene,
                              frame->submission);
 
     return RN_OK;
@@ -2652,10 +2905,10 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
     surface->damage_valid = damage_target && valid && status == VK_SUCCESS;
     if (damage_target) {
       if (surface->damage_valid)
-        rn_damage_history_save(&damage_target->history, &damage_state->scene,
+        rn_damage_history_save(damage_target->history, &damage_state->scene,
                                frame->submission);
       else
-        damage_target->history.count = 0;
+        damage_target->history->count = 0;
     }
 
     damage_state->skipped = status == VK_ERROR_OUT_OF_DATE_KHR;
@@ -4178,21 +4431,20 @@ static rn_result_t _write_texture(void *backend_ctx,
                        write->height, pixels, size);
 }
 
-static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
+static rn_result_t _destroy_texture(void               *backend_ctx,
+                                    rn_texture_handle_t handle) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = backend_ctx;
 
   if (!ctx)
-    return;
+    return RN_ERROR_INVALID_ARGUMENT;
   struct rn_vk_texture *texture = _texture(ctx, handle);
 
   if (!texture)
-    return;
+    return RN_ERROR_INVALID_ARGUMENT;
 
-  if (ctx->frame_active) {
-    _VK_ERROR(ctx->log, "cannot destroy a texture during a frame");
-    return;
-  }
+  if (ctx->frame_active)
+    return RN_ERROR_BAD_STATE;
 
   if (texture->dmabuf && texture->acquired)
     _dmabuf_release_texture(ctx, texture);
@@ -4200,8 +4452,9 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
   _dmabuf_forget(ctx, handle);
 
   if (!ctx->tearing_down) {
-    if (_flush_frame_uploads(ctx) != RN_OK)
-      return;
+    rn_result_t result = _flush_frame_uploads(ctx);
+    if (result != RN_OK)
+      return result;
 
     if (ctx->imports_only) {
       if (ctx->submitted > ctx->completed) {
@@ -4209,11 +4462,12 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
                         RN_VK_FRAMES_IN_FLIGHT;
         if (vkWaitForFences(ctx->device, 1, &ctx->frames[last].fence, VK_TRUE,
                             UINT64_MAX) != VK_SUCCESS)
-          return;
+          return RN_ERROR_BACKEND;
         ctx->completed = ctx->submitted;
       }
     } else {
-      vkDeviceWaitIdle(ctx->device);
+      if (vkDeviceWaitIdle(ctx->device) != VK_SUCCESS)
+        return RN_ERROR_BACKEND;
     }
   }
 
@@ -4231,6 +4485,7 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
   }
   texture->alive = false;
   _VK_TRACE(ctx->log, "destroyed texture %u", (unsigned)handle);
+  return RN_OK;
 }
 
 bool rn_vk_backend_implement(struct rn_backend_impl_t         *impl,
@@ -4278,7 +4533,7 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t         *impl,
   ctx->config = *options;
   ctx->damage_state = damage;
   ctx->mode = options->mode;
-  ctx->active_target = RN_VK_INVALID_TARGET;
+  ctx->active_target = ctx->default_target = RN_VK_INVALID_TARGET;
   ctx->pipeline = RN_INVALID_HANDLE;
   ctx->index_buffer = RN_INVALID_HANDLE;
 
@@ -4531,15 +4786,7 @@ void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
 
   _destroy_frame_commands(ctx);
 
-  while (ctx->surfaces) {
-    ctx->current_surface = ctx->surfaces;
-    ctx->surfaces = ctx->surfaces->next;
-    _destroy_swapchain(ctx);
-    vkDestroySurfaceKHR(ctx->instance, ctx->current_surface->vk_surface, NULL);
-
-    alloc->free(ctx->current_surface, alloc->ctx);
-  }
-
+  rn_surfaces_fini(backend, alloc);
   _destroy_external_targets(ctx);
 
   if (ctx->vma)
@@ -4561,7 +4808,7 @@ void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
   memset(backend, 0, sizeof(*backend));
 }
 
-static struct rn_vk_context *_state_context(struct rn_state_t *state) {
+static struct rn_vk_context *_state_context(const struct rn_state_t *state) {
   RN_PROFILE_SCOPE();
 
   if (!state || state->backend.create_buffer != _create_buffer)
@@ -4570,11 +4817,12 @@ static struct rn_vk_context *_state_context(struct rn_state_t *state) {
   return state->backend.ctx;
 }
 
-rn_result_t rn_vk_image_get_handles(struct rn_state_t            *state,
+rn_result_t rn_vk_image_get_handles(const struct rn_state_t      *state,
                                     const struct rn_image_t      *image,
                                     struct rn_vk_image_handles_t *handles) {
   struct rn_vk_context *ctx = _state_context(state);
-  if (!ctx || !image || !handles || image->storage != RN_IMAGE_DEDICATED)
+  if (!ctx || !image || !handles || !image->width || !image->height ||
+      image->storage != RN_IMAGE_DEDICATED)
     return RN_ERROR_INVALID_ARGUMENT;
   struct rn_vk_texture *texture = _texture(ctx, image->texture);
   if (!texture)
@@ -4593,7 +4841,10 @@ rn_result_t rn_vk_image_get_handles(struct rn_state_t            *state,
 
 rn_result_t rn_vk_import_begin(struct rn_state_t *state) {
   struct rn_vk_context *ctx = _state_context(state);
-  if (!ctx || !ctx->imports_only || ctx->frame_active || ctx->fatal)
+  if (!ctx)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (!ctx->imports_only || ctx->frame_active || ctx->fatal)
     return RN_ERROR_BAD_STATE;
 
   struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
@@ -4642,7 +4893,10 @@ rn_result_t rn_vk_import_begin(struct rn_state_t *state) {
 
 rn_result_t rn_vk_import_end(struct rn_state_t *state) {
   struct rn_vk_context *ctx = _state_context(state);
-  if (!ctx || !ctx->imports_only || !ctx->frame_active || ctx->fatal)
+  if (!ctx)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (!ctx->imports_only || !ctx->frame_active || ctx->fatal)
     return RN_ERROR_BAD_STATE;
 
   struct rn_vk_frame            *frame = &ctx->frames[ctx->frame_index];
@@ -4684,163 +4938,43 @@ rn_result_t rn_vk_import_end(struct rn_state_t *state) {
   return RN_OK;
 }
 
-rn_result_t rn_vk_image_upload_shm(struct rn_state_t             *state,
-                                   const struct rn_vk_shm_desc_t *desc,
-                                   const struct rn_box_u32_t     *regions,
-                                   size_t                         region_count,
-                                   struct rn_image_t             *image) {
+rn_result_t rn_vk_surface_create(struct rn_state_t                 *state,
+                                 const struct rn_vk_surface_impl_t *impl,
+                                 struct rn_surface_t              **out) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
-  if (!ctx || ctx->frame_active || ctx->fatal || !desc || !image ||
-      !desc->data || !desc->width || !desc->height ||
-      (uint64_t)desc->width * 4 > desc->stride ||
-      (uint64_t)(desc->height - 1) * desc->stride + (uint64_t)desc->width * 4 >
-          desc->size)
+  if (!ctx || !out)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  const struct rn_box_u32_t full = {0, 0, desc->width, desc->height};
+  *out = NULL;
+  if (!state->renderer_init || rn_frame_busy(state) || ctx->fatal)
+    return RN_ERROR_BAD_STATE;
 
-  if (!regions) {
-    // we upload the entire buffer if no damage region is suppied
-    regions = &full;
-    region_count = 1;
-  }
-
-  bool create = !image->width && !image->height;
-
-  if (create &&
-      (region_count != 1 || regions[0].x || regions[0].y ||
-       regions[0].width != desc->width || regions[0].height != desc->height))
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  for (size_t i = 0; i < region_count; i++) {
-    const struct rn_box_u32_t *box = &regions[i];
-
-    if (!box->width || !box->height || box->x >= desc->width ||
-        box->y >= desc->height || box->width > desc->width - box->x ||
-        box->height > desc->height - box->y ||
-        (uint64_t)box->width * box->height > SIZE_MAX / 4)
+  if (ctx->mode == RN_VK_TARGET_EXTERNAL) {
+    if (impl)
       return RN_ERROR_INVALID_ARGUMENT;
-  }
 
-  rn_result_t result;
+    struct rn_vk_output *output = rn_surface_alloc(state, sizeof(*output));
+    if (!output)
+      return RN_ERROR_OUT_OF_MEMORY;
 
-  if (create) {
-    rn_texture_handle_t handle;
-    result = _create_texture_internal(ctx, desc->width, desc->height, 1, false,
-                                      true, desc->opaque, NULL, 0, &handle);
-
-    if (result != RN_OK)
-      return result;
-
-    *image = (struct rn_image_t){.storage = RN_IMAGE_DEDICATED,
-                                 .texture = handle,
-                                 .width = desc->width,
-                                 .height = desc->height,
-                                 .uv = {0, 0, 1, 1},
-                                 .opaque = desc->opaque,
-                                 .premultiplied = true};
-  }
-
-  struct rn_vk_texture *texture = _texture(ctx, image->texture);
-
-  if (image->storage != RN_IMAGE_DEDICATED || !texture || !texture->shm ||
-      texture->width != desc->width || texture->height != desc->height ||
-      texture->shm_opaque != desc->opaque)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  if (!region_count)
+    output->target = RN_VK_INVALID_TARGET;
+    rn_surface_register(state, &output->base);
+    *out = &output->base;
     return RN_OK;
-
-  result = _prepare_frame_uploads(ctx);
-
-  if (result != RN_OK)
-    return result;
-
-  struct rn_vk_frame *frame = &ctx->frames[ctx->frame_index];
-  bool                copied = false;
-
-  for (size_t i = 0; i < region_count; i++) {
-    const struct rn_box_u32_t *box = &regions[i];
-    size_t                     row = (size_t)box->width * 4;
-    size_t                     size = row * box->height;
-    size_t                     reserved;
-    struct rn_vk_staging      *staging;
-    result = _upload_staging_span(ctx, size, &staging, &reserved);
-
-    if (result != RN_OK)
-      break;
-
-    size_t         offset = staging->used;
-    uint8_t       *dst = (uint8_t *)staging->mapped + offset;
-    const uint8_t *src = (const uint8_t *)desc->data +
-                         (size_t)box->y * desc->stride + (size_t)box->x * 4;
-
-    if (desc->stride == row) {
-      memcpy(dst, src, size);
-    } else {
-      for (uint32_t y = 0; y < box->height; y++) {
-        memcpy(dst, src, row);
-        dst += row;
-        src += desc->stride;
-      }
-    }
-
-    result = _result(
-        ctx, vmaFlushAllocation(ctx->vma, staging->allocation, offset, size),
-        "vmaFlushAllocation(shm staging)");
-
-    if (result != RN_OK)
-      break;
-
-    if (!copied) {
-      _shm_barrier(ctx, texture, true);
-      copied = true;
-    }
-
-    const VkBufferImageCopy copy = {
-        .bufferOffset = offset,
-        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                             .layerCount = 1},
-        .imageOffset = {(int32_t)box->x, (int32_t)box->y, 0},
-        .imageExtent = {box->width, box->height, 1},
-    };
-    vkCmdCopyBufferToImage(frame->upload_command, staging->buffer,
-                           texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           1, &copy);
-    staging->used += reserved;
   }
 
-  if (copied) {
-    _shm_barrier(ctx, texture, false);
-    texture->shm_initialized = true;
-  }
-
-  return result;
-}
-
-rn_result_t
-rn_vk_surface_create(struct rn_state_t                 *state,
-                     const struct rn_vk_surface_impl_t *impl,
-                     struct rn_vk_managed_surface_t   **out_managed_surface) {
-  RN_PROFILE_SCOPE();
-  struct rn_vk_context *ctx = _state_context(state);
-
-  if (!ctx || ctx->mode != RN_VK_TARGET_MANAGED || ctx->frame_active || !impl ||
-      !impl->create_vk_surface || !impl->framebuffer_size ||
-      !out_managed_surface)
+  if (!impl || !impl->create_vk_surface || !impl->framebuffer_size)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  *out_managed_surface = NULL;
-  struct rn_vk_managed_surface_t *surface =
-      ctx->alloc->alloc(sizeof(*surface), ctx->alloc->ctx);
-
+  struct rn_vk_surface *surface = rn_surface_alloc(state, sizeof(*surface));
   if (!surface)
     return RN_ERROR_OUT_OF_MEMORY;
 
-  memset(surface, 0, sizeof(*surface));
+  surface->base.partial_present = ctx->incremental_present;
   surface->impl = *impl;
+  state->backend.busy = true;
   rn_result_t result = _result(
       ctx,
       impl->create_vk_surface(impl->user, ctx->instance, &surface->vk_surface),
@@ -4851,7 +4985,7 @@ rn_vk_surface_create(struct rn_state_t                 *state,
 
   surface->present_family = UINT32_MAX;
 
-  for (uint32_t i = 0; result == RN_OK && i < ctx->queue_family_count; ++i) {
+  for (uint32_t i = 0; result == RN_OK && i < ctx->queue_family_count; i++) {
     VkBool32 supported = VK_FALSE;
     result =
         _result(ctx,
@@ -4870,7 +5004,7 @@ rn_vk_surface_create(struct rn_state_t                 *state,
   if (result == RN_OK && surface->present_family == UINT32_MAX)
     result = RN_ERROR_BACKEND;
 
-  struct rn_vk_managed_surface_t *previous = ctx->current_surface;
+  struct rn_vk_surface *previous = ctx->current_surface;
   ctx->current_surface = surface;
 
   if (result == RN_OK) {
@@ -4883,6 +5017,7 @@ rn_vk_surface_create(struct rn_state_t                 *state,
       result = _create_swapchain(ctx, width, height);
   }
 
+  state->backend.busy = false;
   if (result != RN_OK) {
     _destroy_swapchain(ctx);
 
@@ -4894,64 +5029,9 @@ rn_vk_surface_create(struct rn_state_t                 *state,
     return result;
   }
 
-  surface->next = ctx->surfaces;
-  ctx->surfaces = surface;
-  *out_managed_surface = surface;
+  rn_surface_register(state, &surface->base);
+  *out = &surface->base;
   return RN_OK;
-}
-
-void rn_vk_surface_set_current(struct rn_state_t              *state,
-                               struct rn_vk_managed_surface_t *surface) {
-  RN_PROFILE_SCOPE();
-  ((struct rn_vk_context *)state->backend.ctx)->current_surface = surface;
-}
-
-rn_result_t rn_vk_surface_destroy(struct rn_state_t              *state,
-                                  struct rn_vk_managed_surface_t *surface) {
-  RN_PROFILE_SCOPE();
-  struct rn_vk_context *ctx = _state_context(state);
-
-  if (!ctx || ctx->frame_active || !surface)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  struct rn_vk_managed_surface_t **link = &ctx->surfaces;
-
-  while (*link && *link != surface)
-    link = &(*link)->next;
-
-  if (!*link)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  rn_result_t result;
-  {
-    RN_PROFILE_SCOPE_NAMED("Vulkan: wait for device idle");
-    result = _result(ctx, vkDeviceWaitIdle(ctx->device),
-                     "vkDeviceWaitIdle(surface)");
-  }
-
-  if (result != RN_OK)
-    return result;
-
-  struct rn_vk_managed_surface_t *previous = ctx->current_surface;
-  ctx->current_surface = surface;
-  _destroy_swapchain(ctx);
-  vkDestroySurfaceKHR(ctx->instance, surface->vk_surface, NULL);
-  ctx->current_surface = previous == surface ? NULL : previous;
-  *link = surface->next;
-
-  ctx->alloc->free(surface, ctx->alloc->ctx);
-  return RN_OK;
-}
-
-bool rn_vk_incremental_present_enabled(struct rn_state_t *state) {
-  const struct rn_vk_context *ctx = _state_context(state);
-  return ctx && ctx->mode == RN_VK_TARGET_MANAGED && ctx->damage_state &&
-         ctx->incremental_present;
-}
-
-bool rn_vk_frame_presented_with_damage(struct rn_state_t *state) {
-  const struct rn_vk_context *ctx = _state_context(state);
-  return ctx && ctx->damage_state && ctx->damage_state->presented_with_damage;
 }
 
 rn_result_t
@@ -4981,10 +5061,13 @@ rn_vk_target_register(struct rn_state_t                         *state,
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
-  if (!ctx || ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->frame_active ||
-      !desc || !out_target || !desc->image || !desc->width || !desc->height ||
-      desc->format != ctx->swap_format)
+  if (!ctx || !desc || !out_target || !desc->image || !desc->width ||
+      !desc->height || desc->format != ctx->swap_format)
     return RN_ERROR_INVALID_ARGUMENT;
+
+  if (ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->imports_only ||
+      rn_frame_busy(state) || ctx->fatal)
+    return RN_ERROR_BAD_STATE;
 
   struct rn_vk_external_target *targets = _grow(
       ctx, ctx->external_targets, ctx->external_target_count, sizeof(*targets));
@@ -5063,12 +5146,22 @@ rn_result_t rn_vk_target_set(struct rn_state_t    *state,
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
-  if (!ctx || ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->frame_active ||
-      !_external_target(ctx, handle))
+  if (!ctx)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  /* set active target */
-  ctx->active_target = handle;
+  if (ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->imports_only ||
+      rn_frame_busy(state) || ctx->fatal)
+    return RN_ERROR_BAD_STATE;
+
+  if (handle != RN_VK_INVALID_TARGET && !_external_target(ctx, handle))
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  struct rn_vk_output *output = (struct rn_vk_output *)state->backend.surface;
+  if (output)
+    output->target = handle;
+  else
+    ctx->default_target = handle;
+
   return RN_OK;
 }
 
@@ -5076,7 +5169,10 @@ rn_result_t rn_vk_wait_for_render(struct rn_state_t *state) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
-  if (!ctx || ctx->frame_active || ctx->fatal)
+  if (!ctx)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (rn_frame_busy(state) || ctx->fatal)
     return RN_ERROR_BAD_STATE;
 
   rn_result_t flushed = _flush_frame_uploads(ctx);
@@ -5106,41 +5202,17 @@ rn_result_t rn_vk_wait_for_render(struct rn_state_t *state) {
   return _dmabuf_release_pending(ctx);
 }
 
-rn_result_t rn_vk_export_render_fence(struct rn_state_t *state,
-                                      int               *out_sync_file_fd) {
-  RN_PROFILE_SCOPE();
-  if (!out_sync_file_fd)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  *out_sync_file_fd = -1;
-  struct rn_vk_context *ctx = _state_context(state);
-
-  if (!ctx)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  if (!ctx->get_semaphore_fd || ctx->frame_active || ctx->fatal ||
-      !ctx->frame_submitted)
-    return RN_ERROR_BAD_STATE;
-
-  uint32_t last =
-      (ctx->frame_index + RN_VK_FRAMES_IN_FLIGHT - 1) % RN_VK_FRAMES_IN_FLIGHT;
-  int         fd = -1;
-  rn_result_t result = _export_frame_render_fence(ctx, &ctx->frames[last], &fd);
-
-  if (result == RN_OK)
-    *out_sync_file_fd = fd;
-
-  return result;
-}
-
 rn_result_t rn_vk_submission_status(struct rn_state_t *state,
                                     uint64_t          *o_last_submitted,
                                     uint64_t          *o_last_completed) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
-  if (!ctx || ctx->frame_active || !o_last_submitted || !o_last_completed)
+  if (!ctx || !o_last_submitted || !o_last_completed)
     return RN_ERROR_INVALID_ARGUMENT;
+
+  if (ctx->frame_active || ctx->fatal)
+    return RN_ERROR_BAD_STATE;
 
   for (uint32_t i = 0; i < RN_VK_FRAMES_IN_FLIGHT; ++i) {
     struct rn_vk_frame *frame = &ctx->frames[i];
@@ -5167,7 +5239,11 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
-  if (!ctx || ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->frame_active)
+  if (!ctx)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->imports_only ||
+      rn_frame_busy(state))
     return RN_ERROR_BAD_STATE;
 
   struct rn_vk_external_target *target = _external_target(ctx, handle);
@@ -5187,8 +5263,14 @@ rn_result_t rn_vk_target_unregister(struct rn_state_t    *state,
 
   _destroy_external_target(ctx, target);
 
-  if (ctx->active_target == handle)
-    ctx->active_target = RN_VK_INVALID_TARGET;
+  if (ctx->default_target == handle)
+    ctx->default_target = RN_VK_INVALID_TARGET;
+
+  for (struct rn_surface_t *s = state->backend.surfaces; s; s = s->next) {
+    struct rn_vk_output *output = (struct rn_vk_output *)s;
+    if (output->target == handle)
+      output->target = RN_VK_INVALID_TARGET;
+  }
 
   return RN_OK;
 }
@@ -5201,8 +5283,11 @@ static rn_result_t _wrap_vk_image(struct rn_vk_context *ctx, VkImage image,
                                   struct rn_image_t        *out_image) {
   RN_PROFILE_SCOPE();
 
-  if (!ctx || !out_image || !image || !width || !height || ctx->frame_active)
+  if (!ctx || !out_image || !image || !width || !height)
     return RN_ERROR_INVALID_ARGUMENT;
+
+  if (ctx->frame_active || ctx->fatal)
+    return RN_ERROR_BAD_STATE;
 
   rn_texture_handle_t handle = _texture_slot(ctx);
 
@@ -5288,10 +5373,10 @@ static rn_result_t _wrap_vk_image(struct rn_vk_context *ctx, VkImage image,
   return RN_OK;
 }
 
-rn_result_t rn_image_from_vk_image(struct rn_state_t *state, VkImage image,
-                                   VkFormat format, uint32_t width,
-                                   uint32_t           height,
-                                   struct rn_image_t *out_image) {
+rn_result_t rn_vk_image_from_native(struct rn_state_t *state, VkImage image,
+                                    VkFormat format, uint32_t width,
+                                    uint32_t           height,
+                                    struct rn_image_t *out_image) {
   RN_PROFILE_SCOPE();
   return _wrap_vk_image(_state_context(state), image, format, width, height,
                         false, NULL, NULL, out_image);
@@ -5303,7 +5388,6 @@ rn_result_t rn_image_from_vk_image(struct rn_state_t *state, VkImage image,
 #include <linux/dma-buf.h>
 #include <linux/sync_file.h>
 #include <sys/ioctl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #define RN_DRM_FORMAT_MOD_INVALID UINT64_C(0x00ffffffffffffff)
@@ -5464,8 +5548,8 @@ static const struct rn_vk_drm_format _dmabuf_formats[] = {
 
 static bool _dmabuf_importable(struct rn_vk_context *ctx, VkFormat format,
                                uint64_t modifier, VkImageCreateFlags flags,
-                               uint32_t                         *descriptors,
-                               const struct rn_vk_dmabuf_desc_t *desc) {
+                               uint32_t                      *descriptors,
+                               const struct rn_dmabuf_desc_t *desc) {
   RN_PROFILE_SCOPE();
   VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod = {
       .sType =
@@ -5516,18 +5600,18 @@ static bool _dmabuf_importable(struct rn_vk_context *ctx, VkFormat format,
           VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
 }
 
-static rn_result_t _dmabuf_conversion(struct rn_vk_context             *ctx,
-                                      const struct rn_vk_drm_format    *format,
-                                      const struct rn_vk_dmabuf_desc_t *desc,
-                                      struct rn_vk_conversion         **out) {
+static rn_result_t _dmabuf_conversion(struct rn_vk_context          *ctx,
+                                      const struct rn_vk_drm_format *format,
+                                      const struct rn_dmabuf_desc_t *desc,
+                                      struct rn_vk_conversion      **out) {
   RN_PROFILE_SCOPE();
   *out = NULL;
   if (!format->yuv || format->packed)
     return RN_OK;
-  if ((unsigned)desc->ycbcr_model > RN_VK_YCBCR_BT2020 ||
-      (unsigned)desc->ycbcr_range > RN_VK_YCBCR_FULL ||
-      (unsigned)desc->chroma_x > RN_VK_CHROMA_MIDPOINT ||
-      (unsigned)desc->chroma_y > RN_VK_CHROMA_MIDPOINT)
+  if ((unsigned)desc->ycbcr_model > RN_YCBCR_BT2020 ||
+      (unsigned)desc->ycbcr_range > RN_YCBCR_FULL ||
+      (unsigned)desc->chroma_x > RN_CHROMA_MIDPOINT ||
+      (unsigned)desc->chroma_y > RN_CHROMA_MIDPOINT)
     return RN_ERROR_INVALID_ARGUMENT;
 
   VkDrmFormatModifierPropertiesListEXT list = {
@@ -5557,15 +5641,15 @@ static rn_result_t _dmabuf_conversion(struct rn_vk_context             *ctx,
   for (unsigned i = 0; i < 2; ++i) {
     if (!requested[i])
       requested[i] = flags & VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT
-                         ? RN_VK_CHROMA_COSITED
-                         : RN_VK_CHROMA_MIDPOINT;
+                         ? RN_CHROMA_COSITED
+                         : RN_CHROMA_MIDPOINT;
     VkFormatFeatureFlags required =
-        requested[i] == RN_VK_CHROMA_COSITED
+        requested[i] == RN_CHROMA_COSITED
             ? VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT
             : VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT;
     if (!(flags & required))
       return RN_ERROR_INVALID_ARGUMENT;
-    locations[i] = requested[i] == RN_VK_CHROMA_COSITED
+    locations[i] = requested[i] == RN_CHROMA_COSITED
                        ? VK_CHROMA_LOCATION_COSITED_EVEN
                        : VK_CHROMA_LOCATION_MIDPOINT;
   }
@@ -5577,7 +5661,7 @@ static rn_result_t _dmabuf_conversion(struct rn_vk_context             *ctx,
       .sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO,
       .format = format->vk,
       .ycbcrModel = models[desc->ycbcr_model],
-      .ycbcrRange = desc->ycbcr_range == RN_VK_YCBCR_FULL
+      .ycbcrRange = desc->ycbcr_range == RN_YCBCR_FULL
                         ? VK_SAMPLER_YCBCR_RANGE_ITU_FULL
                         : VK_SAMPLER_YCBCR_RANGE_ITU_NARROW,
       .components = {.r = format->swap_rb ? VK_COMPONENT_SWIZZLE_B
@@ -5778,7 +5862,7 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
            !(mods[i].drmFormatModifierTilingFeatures & chroma)) ||
           (mods[i].drmFormatModifierTilingFeatures & required) != required ||
           !mods[i].drmFormatModifierPlaneCount ||
-          mods[i].drmFormatModifierPlaneCount > RN_VK_DMABUF_MAX_PLANES ||
+          mods[i].drmFormatModifierPlaneCount > RN_DMABUF_MAX_PLANES ||
           !_dmabuf_importable(ctx, _dmabuf_formats[f].vk,
                               mods[i].drmFormatModifier, 0, NULL, NULL))
         continue;
@@ -6032,10 +6116,10 @@ static rn_result_t _dmabuf_acquire(struct rn_vk_context *ctx,
 }
 
 /* creates a new rn_image_t from a dmabuf description */
-static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
-                                  const struct rn_vk_dmabuf_desc_t *desc,
-                                  const struct stat                *stat,
-                                  struct rn_image_t                *image) {
+static rn_result_t _dmabuf_create(struct rn_vk_context          *ctx,
+                                  const struct rn_dmabuf_desc_t *desc,
+                                  const struct stat             *stat,
+                                  struct rn_image_t             *image) {
   RN_PROFILE_SCOPE();
 
   /* get dmabuf format (drm -> vk) from desciption format */
@@ -6052,8 +6136,8 @@ static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
       ((_dmabuf_formats[f].subsampled & 2u) && (desc->height & 1u)))
     return RN_ERROR_INVALID_ARGUMENT;
   if (_dmabuf_formats[f].packed &&
-      ((unsigned)desc->ycbcr_model > RN_VK_YCBCR_BT2020 ||
-       (unsigned)desc->ycbcr_range > RN_VK_YCBCR_FULL))
+      ((unsigned)desc->ycbcr_model > RN_YCBCR_BT2020 ||
+       (unsigned)desc->ycbcr_range > RN_YCBCR_FULL))
     return RN_ERROR_INVALID_ARGUMENT;
   struct rn_vk_conversion *conversion;
   rn_result_t              conversion_result =
@@ -6061,7 +6145,7 @@ static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
   if (conversion_result != RN_OK)
     return conversion_result;
 
-  VkSubresourceLayout planes[RN_VK_DMABUF_MAX_PLANES] = {0};
+  VkSubresourceLayout planes[RN_DMABUF_MAX_PLANES] = {0};
 
   for (uint32_t i = 0; i < desc->plane_count; ++i) {
     planes[i].offset = desc->planes[i].offset;
@@ -6106,8 +6190,8 @@ static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
   };
   VkImage        native = VK_NULL_HANDLE;
-  VkDeviceMemory memory[RN_VK_DMABUF_MAX_PLANES] = {0};
-  int            sync_fds[RN_VK_DMABUF_MAX_PLANES] = {-1, -1, -1, -1};
+  VkDeviceMemory memory[RN_DMABUF_MAX_PLANES] = {0};
+  int            sync_fds[RN_DMABUF_MAX_PLANES] = {-1, -1, -1, -1};
   uint32_t       memory_count = disjoint ? desc->plane_count : 1;
   rn_result_t    result =
       _result(ctx, vkCreateImage(ctx->device, &info, NULL, &native),
@@ -6135,8 +6219,8 @@ static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
     result = RN_ERROR_BACKEND;
     goto fail;
   }
-  VkBindImageMemoryInfo      binds[RN_VK_DMABUF_MAX_PLANES] = {0};
-  VkBindImagePlaneMemoryInfo bind_planes[RN_VK_DMABUF_MAX_PLANES] = {0};
+  VkBindImageMemoryInfo      binds[RN_DMABUF_MAX_PLANES] = {0};
+  VkBindImagePlaneMemoryInfo bind_planes[RN_DMABUF_MAX_PLANES] = {0};
   for (uint32_t i = 0; i < memory_count; ++i) {
     VkImageAspectFlagBits aspect = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << i;
     VkImagePlaneMemoryRequirementsInfo plane = {
@@ -6233,7 +6317,7 @@ static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
     if (desc->format == RN_FOURCC('Y', '4', '1', '2'))
       depth = 12;
     texture->packed_yuv = 1u | ((uint32_t)desc->ycbcr_model << 1) |
-                          (desc->ycbcr_range == RN_VK_YCBCR_FULL ? 8u : 0u) |
+                          (desc->ycbcr_range == RN_YCBCR_FULL ? 8u : 0u) |
                           (depth << 4);
   }
   texture->dmabuf = true;
@@ -6241,9 +6325,6 @@ static rn_result_t _dmabuf_create(struct rn_vk_context             *ctx,
   memcpy(texture->dmabuf_memory, memory, sizeof(memory));
   memcpy(texture->dmabuf_fd, sync_fds, sizeof(sync_fds));
   texture->acquire_fd = -1;
-  texture->dmabuf_device = stat->st_dev;
-  texture->dmabuf_inode = stat->st_ino;
-  texture->dmabuf_desc = *desc;
   image->premultiplied = desc->premultiplied;
   return RN_OK;
 
@@ -6259,29 +6340,14 @@ fail:
   return result;
 }
 
-rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t       *state,
-                                       const struct rn_image_t *image,
-                                       int acquire_fence_fd) {
-  RN_PROFILE_SCOPE();
-  struct rn_vk_context *ctx = _state_context(state);
-  if (!ctx || !image || acquire_fence_fd < -1)
-    return RN_ERROR_INVALID_ARGUMENT;
-  if (ctx->frame_active || ctx->fatal)
-    return RN_ERROR_BAD_STATE;
-  struct rn_vk_texture *texture = _texture(ctx, image->texture);
-  if (!texture || !texture->dmabuf || image->storage != RN_IMAGE_DEDICATED)
-    return RN_ERROR_INVALID_ARGUMENT;
-  return _dmabuf_acquire(ctx, image->texture, acquire_fence_fd);
-}
-
-rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t                *state,
-                                     const struct rn_vk_dmabuf_desc_t *desc,
+rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t             *state,
+                                     const struct rn_dmabuf_desc_t *desc,
                                      rn_vk_target_handle_t *out_target) {
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = _state_context(state);
 
   if (!ctx || !desc || !out_target || !desc->width || !desc->height ||
-      !desc->plane_count || desc->plane_count > RN_VK_DMABUF_MAX_PLANES ||
+      !desc->plane_count || desc->plane_count > RN_DMABUF_MAX_PLANES ||
       desc->width > ctx->properties.limits.maxImageDimension2D ||
       desc->height > ctx->properties.limits.maxImageDimension2D ||
       desc->acquire_fence_fd != -1 ||
@@ -6290,7 +6356,7 @@ rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t                *state,
     return RN_ERROR_INVALID_ARGUMENT;
 
   if (ctx->mode != RN_VK_TARGET_EXTERNAL || ctx->imports_only ||
-      ctx->swap_format != VK_FORMAT_B8G8R8A8_UNORM || ctx->frame_active ||
+      ctx->swap_format != VK_FORMAT_B8G8R8A8_UNORM || rn_frame_busy(state) ||
       ctx->fatal)
     return RN_ERROR_BAD_STATE;
 
@@ -6302,12 +6368,14 @@ rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t                *state,
       desc->modifier == RN_DRM_FORMAT_MOD_INVALID)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  VkSubresourceLayout planes[RN_VK_DMABUF_MAX_PLANES] = {0};
+  VkSubresourceLayout planes[RN_DMABUF_MAX_PLANES] = {0};
 
   for (uint32_t i = 0; i < desc->plane_count; i++) {
     struct stat plane;
-    if (i && (fstat(desc->planes[i].fd, &plane) < 0 ||
-              plane.st_ino != backing.st_ino || plane.st_dev != backing.st_dev))
+    if (!desc->planes[i].stride ||
+        (i &&
+         (fstat(desc->planes[i].fd, &plane) < 0 ||
+          plane.st_ino != backing.st_ino || plane.st_dev != backing.st_dev)))
       return RN_ERROR_INVALID_ARGUMENT;
 
     planes[i].offset = desc->planes[i].offset;
@@ -6432,116 +6500,7 @@ fail:
   return result;
 }
 
-rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
-                                    const struct rn_vk_dmabuf_desc_t *desc,
-                                    struct rn_image_t                *image) {
-  RN_PROFILE_SCOPE();
-  struct rn_vk_context *ctx = _state_context(state);
-
-  if (!ctx || !desc || !image || !desc->width || !desc->height ||
-      desc->acquire_fence_fd < -1 || !desc->plane_count ||
-      desc->plane_count > RN_VK_DMABUF_MAX_PLANES ||
-      desc->width > ctx->properties.limits.maxImageDimension2D ||
-      desc->height > ctx->properties.limits.maxImageDimension2D)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  if (ctx->frame_active || ctx->fatal)
-    return RN_ERROR_BAD_STATE;
-
-  if (!ctx->dmabuf_enabled)
-    return RN_ERROR_BACKEND;
-
-  bool supported = false;
-
-  /* check if description format is supported */
-  for (size_t i = 0; i < ctx->dmabuf_format_count; ++i) {
-    const struct rn_vk_dmabuf_format_t *format = &ctx->dmabuf_formats[i];
-
-    if (format->format == desc->format && format->modifier == desc->modifier &&
-        format->plane_count == desc->plane_count) {
-      supported = true;
-      break;
-    }
-  }
-
-  if (!supported)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  struct stat stat;
-
-  if (fstat(desc->planes[0].fd, &stat) < 0)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  /* validate planes */
-  for (uint32_t i = 0; i < desc->plane_count; ++i) {
-    struct stat plane;
-
-    if (!desc->planes[i].stride || fstat(desc->planes[i].fd, &plane) < 0)
-      return RN_ERROR_INVALID_ARGUMENT;
-  }
-
-  bool        created = !image->width && !image->height;
-  rn_result_t result;
-
-  if (created) {
-    result = _dmabuf_create(ctx, desc, &stat, image);
-
-    if (result != RN_OK)
-      return result;
-  } else {
-    struct rn_vk_texture *texture = _texture(ctx, image->texture);
-
-    if (!texture || !texture->dmabuf || image->storage != RN_IMAGE_DEDICATED ||
-        texture->dmabuf_device != (uint64_t)stat.st_dev ||
-        texture->dmabuf_inode != (uint64_t)stat.st_ino ||
-        texture->width != desc->width || texture->height != desc->height ||
-        texture->dmabuf_desc.format != desc->format ||
-        texture->dmabuf_desc.modifier != desc->modifier ||
-        texture->dmabuf_desc.plane_count != desc->plane_count ||
-        texture->dmabuf_desc.ycbcr_model != desc->ycbcr_model ||
-        texture->dmabuf_desc.ycbcr_range != desc->ycbcr_range ||
-        texture->dmabuf_desc.chroma_x != desc->chroma_x ||
-        texture->dmabuf_desc.chroma_y != desc->chroma_y)
-      return RN_ERROR_INVALID_ARGUMENT;
-
-    for (uint32_t i = 0; i < desc->plane_count; ++i) {
-      struct stat original, incoming;
-      uint32_t    memory_index = texture->dmabuf_memory_count == 1 ? 0 : i;
-      if (fstat(texture->dmabuf_fd[memory_index], &original) < 0 ||
-          fstat(desc->planes[i].fd, &incoming) < 0 ||
-          original.st_dev != incoming.st_dev ||
-          original.st_ino != incoming.st_ino)
-        return RN_ERROR_INVALID_ARGUMENT;
-      if (texture->dmabuf_desc.planes[i].offset != desc->planes[i].offset ||
-          texture->dmabuf_desc.planes[i].stride != desc->planes[i].stride)
-        return RN_ERROR_INVALID_ARGUMENT;
-    }
-  }
-
-  result = _dmabuf_acquire(ctx, image->texture, desc->acquire_fence_fd);
-
-  if (result != RN_OK && created) {
-    _destroy_texture(ctx, image->texture);
-    memset(image, 0, sizeof(*image));
-  }
-
-  if (result == RN_OK)
-    image->premultiplied = desc->premultiplied;
-
-  return result;
-}
-
 #else
-rn_result_t rn_vk_image_acquire_dmabuf(struct rn_state_t       *state,
-                                       const struct rn_image_t *image,
-                                       int acquire_fence_fd) {
-  RN_PROFILE_SCOPE();
-  (void)state;
-  (void)image;
-  (void)acquire_fence_fd;
-  return RN_ERROR_BACKEND;
-}
-
 static rn_result_t _dmabuf_release_texture(struct rn_vk_context *ctx,
                                            struct rn_vk_texture *texture) {
   RN_PROFILE_SCOPE();
@@ -6583,8 +6542,8 @@ static void _dmabuf_close(struct rn_vk_texture *texture) {
   RN_PROFILE_SCOPE();
   (void)texture;
 }
-rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t *state,
-                                     const struct rn_vk_dmabuf_desc_t *desc,
+rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t             *state,
+                                     const struct rn_dmabuf_desc_t *desc,
                                      rn_vk_target_handle_t *out_target) {
   RN_PROFILE_SCOPE();
   (void)state;
@@ -6593,15 +6552,6 @@ rn_result_t rn_vk_target_from_dmabuf(struct rn_state_t *state,
   return RN_ERROR_BACKEND;
 }
 
-rn_result_t rn_vk_image_from_dmabuf(struct rn_state_t                *state,
-                                    const struct rn_vk_dmabuf_desc_t *desc,
-                                    struct rn_image_t                *image) {
-  RN_PROFILE_SCOPE();
-  (void)state;
-  (void)desc;
-  (void)image;
-  return RN_ERROR_BACKEND;
-}
 #endif
 
 rn_result_t rn_vk_dmabuf_formats(struct rn_state_t                   *state,

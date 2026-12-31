@@ -23,16 +23,16 @@ struct rn_damage_history_t {
   unsigned next, count;
 };
 
-struct rn_damage_target_t {
-  struct rn_damage_state_t  *owner;
-  struct rn_damage_target_t *next;
-  struct rn_present_impl_t   present;
-  struct rn_damage_history_t history;
-  uint32_t                   width, height;
+struct rn_surface_t {
+  struct rn_state_t          *owner;
+  struct rn_surface_t        *next;
+  struct rn_damage_history_t *history;
+  uint32_t                    width, height;
+  bool                        partial_present;
 };
 
 struct rn_damage_state_t {
-  struct rn_damage_target_t *targets, *selected, *frame_target;
+  struct rn_surface_t       *frame_target;
   struct rn_damage_t         input;
   struct rn_damage_region_t  scene, repair;
   bool                       scissor, replay_scissors;
@@ -59,7 +59,7 @@ bool rn_damage_history_repair_submission(
 void rn_damage_prepare(struct rn_damage_state_t *damage, uint32_t width,
                        uint32_t height, bool invalidate);
 void rn_damage_set_repair_kind(struct rn_damage_state_t *damage);
-void rn_damage_state_fini(struct rn_state_t *state);
+
 const struct rn_damage_box_t *
 rn_damage_first_box(const struct rn_damage_region_t *repair,
                     struct rn_rect_t rect);

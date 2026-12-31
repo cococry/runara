@@ -105,15 +105,14 @@ static void _destroy(void *user) {
   egl->allocator.free(egl, egl->allocator.ctx);
 }
 
-rn_result_t rn_gl_egl_damage_target_create(struct rn_state_t *state,
-                                           void *display, void *surface,
-                                           struct rn_damage_target_t **out) {
-  if (!state || !display || !surface || !out)
+rn_result_t rn_gl_egl_surface_create(struct rn_state_t *state, void *display,
+                                     void *surface, struct rn_surface_t **out) {
+  if (!state || !display || !surface || !out ||
+      state->backend_type != RN_RENDER_BACKEND_OPENGL)
     return RN_ERROR_INVALID_ARGUMENT;
 
   *out = NULL;
-  if (!state->damage || state->backend_type != RN_RENDER_BACKEND_OPENGL ||
-      state->renderer.frame_active)
+  if (!state->renderer_init || rn_frame_busy(state))
     return RN_ERROR_BAD_STATE;
 
   struct rn_egl_target_t *egl =
@@ -178,15 +177,17 @@ rn_result_t rn_gl_egl_damage_target_create(struct rn_state_t *state,
     egl->swap_damage =
         (egl_swap_damage_t)get_proc("eglSwapBuffersWithDamageEXT");
 
-  const struct rn_present_impl_t present = {
+  const struct rn_gl_surface_impl_t present = {
       .user = egl,
       .buffer_age = _buffer_age,
       .present = _present,
       .destroy = _destroy,
   };
-  result = rn_damage_target_create(state, &present, out);
-  if (result == RN_OK)
+  result = rn_gl_surface_create(state, &present, out);
+  if (result == RN_OK) {
+    (*out)->partial_present = egl->swap_damage != NULL;
     return RN_OK;
+  }
 
 fail:
   _destroy(egl);

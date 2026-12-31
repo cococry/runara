@@ -316,7 +316,7 @@ cleanup:
   if (state) {
 
     if (image_uploaded)
-      rn_texture_release(state, &image);
+      rn_image_release(state, &image);
     rn_state_fini(state);
   }
 

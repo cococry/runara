@@ -31,7 +31,7 @@ int main(void) {
 
   struct rn_state_t *state = NULL;
 
-  struct rn_vk_managed_surface_t *managed_surfaces[3] = {0};
+  struct rn_surface_t *managed_surfaces[3] = {0};
 
   const char *titles[3] = {"Runara red", "Runara green", "Runara blue"};
 
@@ -93,7 +93,8 @@ int main(void) {
       if (width <= 0 || height <= 0)
         continue;
 
-      rn_vk_surface_set_current(state, managed_surfaces[i]);
+      if (rn_surface_set_current(state, managed_surfaces[i]) != RN_OK)
+        goto cleanup;
 
       const struct rn_box_u32_t bounds = {
           .width = (uint32_t)width,

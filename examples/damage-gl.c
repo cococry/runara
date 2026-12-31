@@ -86,34 +86,26 @@ int main(void) {
   if (!state)
     goto done;
 
-  struct rn_damage_target_t *target = NULL;
-  bool                       egl_presents = false;
+  struct rn_surface_t *surface = NULL;
+  bool                 egl_presents = false;
 #ifdef RN_EXAMPLE_EGL
   if (glfwGetWindowAttrib(window, GLFW_CONTEXT_CREATION_API) ==
       GLFW_EGL_CONTEXT_API) {
-    egl_presents = rn_gl_egl_damage_target_create(state, glfwGetEGLDisplay(),
-                                                  glfwGetEGLSurface(window),
-                                                  &target) == RN_OK;
+    egl_presents =
+        rn_gl_egl_surface_create(state, glfwGetEGLDisplay(),
+                                 glfwGetEGLSurface(window), &surface) == RN_OK;
   }
 #endif
 
-  if (!egl_presents) {
-    result = rn_damage_target_create(state, NULL, &target);
-    printf("[example]: Only drawing will be done partially (only the moving "
-           "rectangle "
-           "renders pixels), partial presentation "
-           "is not supported and the entire buffer will be presented each "
-           "frame.\n");
-  } else {
-    printf("[example]: Drawing and presentation will be done partially, only "
-           "the moving rectangle will be rendered and presented each frame.\n");
-  }
-
-  if (result == RN_OK)
-    result = rn_damage_target_set(state, target);
+  if (!egl_presents)
+    result = rn_gl_surface_create(state, NULL, &surface);
 
   if (result != RN_OK)
     goto done;
+
+  printf("[example] Partial presentation %s\n",
+         rn_surface_supports_partial_present(surface) ? "enabled"
+                                                      : "unavailable");
 
   struct rn_box_u32_t     canvas = {0};
   struct rn_damage_rect_t previous = {0};

@@ -47,14 +47,26 @@ struct rn_state_t {
   bool                 renderer_init;
 };
 
+static inline bool rn_frame_busy(const struct rn_state_t *state) {
+  return state->renderer.frame_active || state->backend.busy;
+}
+
+void *rn_surface_alloc(struct rn_state_t *state, size_t size);
+void  rn_surface_register(struct rn_state_t   *state,
+                          struct rn_surface_t *surface);
+void  rn_surfaces_fini(struct rn_backend_impl_t    *backend,
+                       const struct rn_allocator_t *alloc);
+
 #ifdef RN_HAS_OPENGL
 bool rn_gl_import_backend(struct rn_state_t                   *state,
                           const struct rn_gl_import_options_t *options);
 bool rn_gl_init_import_backend(struct rn_state_t *state, rn_gl_load_proc load);
-bool rn_gl_is_shm(struct rn_state_t *state, const struct rn_image_t *image);
-bool rn_gl_is_dmabuf(struct rn_state_t *state, const struct rn_image_t *image);
-void rn_gl_adopt_texture(struct rn_state_t       *state,
-                         const struct rn_image_t *image, bool shm);
+#ifdef RN_HAS_EGL_IMPORT
+rn_result_t rn_gl_bind_dmabuf(struct rn_gl_importer         *renderer,
+                              const struct rn_dmabuf_desc_t *desc);
+rn_result_t rn_gl_wait_acquire(struct rn_gl_importer *renderer, int fd);
+rn_result_t rn_gl_export_fence(struct rn_state_t *state, int *fd);
+#endif
 #endif
 #ifdef RN_HAS_VULKAN
 bool rn_vk_import_backend(struct rn_state_t                   *state,

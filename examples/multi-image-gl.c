@@ -226,10 +226,10 @@ cleanup:
   if (state) {
 
     if (image2_uploaded)
-      rn_texture_release(state, &image2);
+      rn_image_release(state, &image2);
 
     if (image_uploaded)
-      rn_texture_release(state, &image);
+      rn_image_release(state, &image);
 
     rn_state_fini(state);
     state = NULL;

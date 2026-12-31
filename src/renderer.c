@@ -774,7 +774,7 @@ void rn_renderer_fini(struct rn_state_t *state) {
     RN_TRACE(state->log, "tearing down 2D renderer and owned GPU resources");
 
   if (backend->destroy_texture && renderer->atlas_texture != RN_INVALID_HANDLE)
-    backend->destroy_texture(backend->ctx, renderer->atlas_texture);
+    backend->destroy_texture(state, renderer->atlas_texture);
 
   if (backend->destroy_pipeline) {
     if (renderer->dedicated_single_pipeline != RN_INVALID_HANDLE)
@@ -852,19 +852,22 @@ rn_result_t rn_begin(struct rn_state_t *state) {
   struct rn_renderer_t     *renderer = &state->renderer;
   struct rn_backend_impl_t *backend = &state->backend;
 
-  if (!renderer->initialized || renderer->frame_active || backend->preparing)
+  if (!renderer->initialized || rn_frame_busy(state))
     return RN_ERROR_BAD_STATE;
 
   if (state->damage) {
     state->damage->partial = false;
     state->damage->skipped = false;
     state->damage->presented_with_damage = false;
-    state->damage->frame_target = state->damage->selected;
+    state->damage->frame_target = backend->surface;
   }
 
+  backend->busy = true;
   rn_result_t result =
       backend->begin_frame(backend, renderer->canvas.x, renderer->canvas.y,
                            renderer->canvas.width, renderer->canvas.height);
+  backend->busy = false;
+
   if (state->damage) {
     state->damage->input_set = false;
     if (result != RN_OK)
@@ -1042,7 +1045,7 @@ rn_result_t rn_end(struct rn_state_t *state) {
   struct rn_renderer_t     *renderer = &state->renderer;
   struct rn_backend_impl_t *backend = &state->backend;
 
-  if (!renderer->initialized || !renderer->frame_active)
+  if (!renderer->initialized || !renderer->frame_active || backend->busy)
     return RN_ERROR_BAD_STATE;
 
   if (rn_frame_skipped(state)) {
@@ -1055,7 +1058,10 @@ rn_result_t rn_end(struct rn_state_t *state) {
   }
 
   rn_result_t result = _flush(state);
+  backend->busy = true;
   rn_result_t end_result = backend->end_frame(backend->ctx, result == RN_OK);
+  backend->busy = false;
+
   if (state->damage)
     state->damage->frame_target = NULL;
 
@@ -1258,23 +1264,31 @@ void rn_atlas_release(struct rn_state_t *state, const struct rn_image_t *image,
   }
 }
 
-void rn_texture_release(struct rn_state_t *state, struct rn_image_t *image) {
+rn_result_t rn_image_release(struct rn_state_t *state,
+                             struct rn_image_t *image) {
   RN_PROFILE_SCOPE();
 
   if (!state || !image)
-    return;
+    return RN_ERROR_INVALID_ARGUMENT;
 
-  if (image->storage == RN_IMAGE_DEDICATED &&
-      image->texture != RN_INVALID_HANDLE && state->backend.destroy_texture) {
-    RN_TRACE(state->log, "releasing dedicated texture %u",
-             (unsigned)image->texture);
-    state->backend.destroy_texture(state->backend.ctx, image->texture);
+  if (!image->width && !image->height)
+    return RN_OK;
+
+  if (image->storage == RN_IMAGE_DEDICATED) {
+    if (state->renderer.frame_active)
+      return RN_ERROR_BAD_STATE;
+
+    rn_result_t result = state->backend.destroy_texture(state, image->texture);
+    if (result != RN_OK)
+      return result;
+  } else if (image->storage == RN_IMAGE_ATLAS && state->renderer_init) {
+    rn_atlas_release(state, image, state->renderer.frame_active);
+  } else {
+    return RN_ERROR_INVALID_ARGUMENT;
   }
 
-  if (image->storage == RN_IMAGE_ATLAS)
-    rn_atlas_release(state, image, state->renderer.frame_active);
-
-  image->texture = RN_INVALID_HANDLE;
+  *image = (struct rn_image_t){0};
+  return RN_OK;
 }
 
 void rn_canvas_set_bounds(struct rn_state_t         *state,

@@ -287,21 +287,21 @@ bool rn_damage_history_repair_submission(
 
 void rn_damage_prepare(struct rn_damage_state_t *damage, uint32_t width,
                        uint32_t height, bool invalidate) {
-  struct rn_damage_target_t *target = damage->frame_target;
+  struct rn_surface_t *target = damage->frame_target;
   if (invalidate || target->width != width || target->height != height) {
     target->width = width;
     target->height = height;
-    target->history.count = 0;
+    target->history->count = 0;
   }
 
   const struct rn_damage_t *input =
-      target->history.count && damage->input_set ? &damage->input : NULL;
+      target->history->count && damage->input_set ? &damage->input : NULL;
   rn_damage_region_from_damage(&damage->scene, input, width, height);
   damage->repair = damage->scene;
 }
 
 void rn_damage_set_repair_kind(struct rn_damage_state_t *damage) {
-  const struct rn_damage_target_t *target = damage->frame_target;
+  const struct rn_surface_t       *target = damage->frame_target;
   struct rn_damage_region_t       *repair = &damage->repair;
 
   /* only widen the repair after merging history. keep the scene exact for
@@ -320,31 +320,13 @@ void rn_damage_set_repair_kind(struct rn_damage_state_t *damage) {
       !rn_damage_region_is_full(&damage->repair, target->width, target->height);
 }
 
-void rn_damage_state_fini(struct rn_state_t *state) {
-  struct rn_damage_state_t *damage = state->damage;
-  if (!damage)
-    return;
-
-  while (damage->targets) {
-    struct rn_damage_target_t *target = damage->targets;
-    damage->targets = target->next;
-    if (target->present.destroy)
-      target->present.destroy(target->present.user);
-
-    state->allocator.free(target, state->allocator.ctx);
-  }
-
-  state->allocator.free(damage, state->allocator.ctx);
-}
-
 rn_result_t rn_set_frame_damage(struct rn_state_t        *state,
                                 const struct rn_damage_t *damage) {
   if (!state || (damage && damage->count && !damage->rects))
     return RN_ERROR_INVALID_ARGUMENT;
 
-  if (state->renderer.frame_active ||
-      (state->damage && state->damage->frame_target) ||
-      (damage && (!state->damage || !state->damage->selected)))
+  if (rn_frame_busy(state) ||
+      (damage && (!state->damage || !state->backend.surface)))
     return RN_ERROR_BAD_STATE;
 
   if (state->damage) {
@@ -357,81 +339,8 @@ rn_result_t rn_set_frame_damage(struct rn_state_t        *state,
 }
 
 void rn_invalidate_damage(struct rn_state_t *state) {
-  if (state && state->damage && state->damage->selected)
-    state->damage->selected->history.count = 0;
-}
-
-rn_result_t rn_damage_target_create(struct rn_state_t              *state,
-                                    const struct rn_present_impl_t *present,
-                                    struct rn_damage_target_t     **out) {
-  if (!state || !out)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  *out = NULL;
-  if (!state->damage || state->renderer.frame_active ||
-      (present && state->backend_type != RN_RENDER_BACKEND_OPENGL))
-    return RN_ERROR_BAD_STATE;
-
-  struct rn_damage_target_t *target =
-      state->allocator.alloc(sizeof(*target), state->allocator.ctx);
-  if (!target)
-    return RN_ERROR_OUT_OF_MEMORY;
-
-  *target = (struct rn_damage_target_t){.owner = state->damage,
-                                        .next = state->damage->targets};
-  if (present)
-    target->present = *present;
-
-  state->damage->targets = target;
-  *out = target;
-  return RN_OK;
-}
-
-rn_result_t rn_damage_target_set(struct rn_state_t         *state,
-                                 struct rn_damage_target_t *target) {
-  if (!state || (target && target->owner != state->damage))
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  if (!state->damage || state->renderer.frame_active ||
-      state->damage->frame_target)
-    return RN_ERROR_BAD_STATE;
-
-  if (state->damage->selected != target) {
-    if (!target)
-      state->damage->selected->history.count = 0;
-
-    state->damage->selected = target;
-    state->damage->input_set = false;
-  }
-
-  return RN_OK;
-}
-
-void rn_damage_target_destroy(struct rn_state_t         *state,
-                              struct rn_damage_target_t *target) {
-  if (!state || !state->damage || !target || state->renderer.frame_active ||
-      state->damage->frame_target || target->owner != state->damage)
-    return;
-
-  struct rn_damage_state_t   *damage = state->damage;
-  struct rn_damage_target_t **link = &damage->targets;
-  while (*link && *link != target) {
-    link = &(*link)->next;
-  }
-
-  if (!*link)
-    return;
-
-  *link = target->next;
-  if (damage->selected == target) {
-    damage->selected = NULL;
-    damage->input_set = false;
-  }
-
-  if (target->present.destroy)
-    target->present.destroy(target->present.user);
-
-  state->allocator.free(target, state->allocator.ctx);
+  if (state && state->damage && state->backend.surface)
+    state->backend.surface->history->count = 0;
 }
 
 bool rn_frame_skipped(const struct rn_state_t *state) {
@@ -445,7 +354,7 @@ bool rn_get_frame_damage_rect(const struct rn_state_t *state, size_t index,
 
   const struct rn_damage_state_t *damage = state->damage;
   if (damage &&
-      (damage->partial || (damage->selected && damage->repair.count))) {
+      (damage->partial || (state->backend.surface && damage->repair.count))) {
     if (index >= damage->repair.count)
       return false;
 

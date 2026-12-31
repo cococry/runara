@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
     goto cleanup;
   }
 
-  struct rn_vk_managed_surface_t *managed_surface = NULL;
+  struct rn_surface_t *managed_surface = NULL;
 
   if (rn_vk_surface_create(state, &surface_impl, &managed_surface) != RN_OK) {
     rn_state_fini(state);
@@ -143,8 +143,6 @@ int main(int argc, char **argv) {
     fprintf(stderr, "Failed to initialize Runara Vulkan\n");
     goto cleanup;
   }
-
-  rn_vk_surface_set_current(state, managed_surface);
 
   int pixel_width = 0;
   int pixel_height = 0;
@@ -254,10 +252,10 @@ cleanup:
   if (state) {
 
     if (image2_uploaded)
-      rn_texture_release(state, &image2);
+      rn_image_release(state, &image2);
 
     if (image_uploaded)
-      rn_texture_release(state, &image);
+      rn_image_release(state, &image);
 
     rn_state_fini(state);
     state = NULL;

@@ -87,7 +87,13 @@ struct rn_gl_binding {
   size_t             instance_base;
 };
 
+struct rn_gl_surface {
+  struct rn_surface_t         base;
+  struct rn_gl_surface_impl_t impl;
+};
+
 struct rn_gl_context {
+  struct rn_gl_surface     *surface;
   struct rn_damage_state_t *damage;
   bool                      damage_active;
   bool                      blend_enabled;
@@ -130,6 +136,28 @@ static struct rn_gl_pipeline *_pipeline(struct rn_gl_context *ctx,
 static rn_result_t            _ensure_buffers(struct rn_gl_context *ctx);
 static rn_result_t            _ensure_textures(struct rn_gl_context *ctx);
 static rn_result_t            _ensure_pipelines(struct rn_gl_context *ctx);
+static rn_result_t            _destroy_surface(void                *backend_ctx,
+                                               struct rn_surface_t *base, bool shutdown);
+static void                   _upload_pixels(const struct rn_shm_desc_t *info,
+                                             const struct rn_box_u32_t  *regions,
+                                             size_t region_count, bool update);
+static rn_result_t            _import(struct rn_state_t             *state,
+                                      const struct rn_dmabuf_desc_t *dma,
+                                      const struct rn_shm_desc_t    *shm,
+                                      const struct rn_box_u32_t     *regions,
+                                      size_t region_count, struct rn_image_t *image);
+static rn_result_t            _upload_shm(struct rn_state_t          *state,
+                                          const struct rn_shm_desc_t *desc,
+                                          const struct rn_box_u32_t *regions, size_t count,
+                                          struct rn_image_t *image);
+#ifdef RN_HAS_EGL_IMPORT
+static rn_result_t _from_dmabuf(struct rn_state_t             *state,
+                                const struct rn_dmabuf_desc_t *desc,
+                                struct rn_image_t             *image);
+static rn_result_t _acquire_dmabuf(struct rn_state_t       *state,
+                                   const struct rn_image_t *image, int fd);
+#endif
+
 static void _damage_scissor(const struct rn_damage_box_t *box, uint32_t height);
 static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x,
                           uint32_t y, uint32_t width, uint32_t height);
@@ -189,7 +217,8 @@ static rn_result_t
             _write_texture_array_layer(void                                  *backend_ctx,
                                        const struct rn_texture_array_write_t *write,
                                        const void *rgba_pixels, size_t size);
-static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle);
+static rn_result_t _destroy_texture(struct rn_state_t  *state,
+                                    rn_texture_handle_t handle);
 static rn_result_t _write_texture(void *backend_ctx,
                                   const struct rn_texture_array_write_t *write,
                                   const void *rgba_pixels, size_t size);
@@ -198,6 +227,13 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
                                 rn_texture_handle_t handle);
 
 static const struct rn_backend_impl_t _rn_gl_dispatch = {
+    .destroy_surface = _destroy_surface,
+    .upload_shm = _upload_shm,
+#ifdef RN_HAS_EGL_IMPORT
+    .from_dmabuf = _from_dmabuf,
+    .acquire_dmabuf = _acquire_dmabuf,
+    .export_fence = rn_gl_export_fence,
+#endif
     .begin_frame = _begin_frame,
     .clear_color = _clear_color,
     .clear_color_buffer = _clear_color_buffer,
@@ -449,6 +485,169 @@ static rn_result_t _ensure_pipelines(struct rn_gl_context *ctx) {
   return RN_OK;
 }
 
+static rn_result_t _destroy_surface(void                *backend_ctx,
+                                    struct rn_surface_t *base, bool shutdown) {
+  (void)backend_ctx;
+  (void)shutdown;
+  struct rn_gl_surface *surface = (struct rn_gl_surface *)base;
+  if (surface->impl.destroy)
+    surface->impl.destroy(surface->impl.user);
+
+  return RN_OK;
+}
+
+static void _upload_pixels(const struct rn_shm_desc_t *info,
+                           const struct rn_box_u32_t  *regions,
+                           size_t region_count, bool update) {
+  uint32_t stride = info->stride;
+
+  /* make sure GL reads our pointer as client memory even with a PBO bound */
+  GLint pbo, alignment, row_length, skip_rows, skip_pixels, swap_bytes;
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo);
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
+  glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skip_rows);
+  glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip_pixels);
+  glGetIntegerv(GL_UNPACK_SWAP_BYTES, &swap_bytes);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
+
+  if (!update) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, info->width, info->height, 0,
+                 GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
+    if (info->opaque)
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+  }
+
+  /* GL counts pixels, so we upload one row at a time for odd strides */
+  for (size_t i = 0; i < region_count; i++) {
+    const struct rn_box_u32_t *box = &regions[i];
+    uint32_t                   step = stride % 4 ? 1 : box->height;
+    for (uint32_t y = box->y; y < box->y + box->height; y += step) {
+      const uint8_t *pixels =
+          (const uint8_t *)info->data + (size_t)y * stride + (size_t)box->x * 4;
+      glTexSubImage2D(GL_TEXTURE_2D, 0, box->x, y, box->width, step, GL_BGRA,
+                      GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
+    }
+  }
+
+  glPixelStorei(GL_UNPACK_SWAP_BYTES, swap_bytes);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_pixels);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+}
+
+static rn_result_t _import(struct rn_state_t             *state,
+                           const struct rn_dmabuf_desc_t *dma,
+                           const struct rn_shm_desc_t    *shm,
+                           const struct rn_box_u32_t     *regions,
+                           size_t region_count, struct rn_image_t *image) {
+  uint32_t width = dma ? dma->width : shm->width;
+  uint32_t height = dma ? dma->height : shm->height;
+  if (width > INT_MAX || height > INT_MAX)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  struct rn_gl_context *ctx = state->backend.ctx;
+  bool                  update = image->width != 0;
+  GLuint                texture = 0;
+  if (update) {
+    struct rn_gl_texture *existing = _texture(ctx, image->texture);
+    if (!existing || !existing->shm)
+      return RN_ERROR_INVALID_ARGUMENT;
+
+    if (!region_count)
+      return RN_OK;
+
+    texture = existing->gl_id;
+  }
+
+  rn_result_t result = RN_OK;
+  GLint       previous;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+  if (!update)
+    glGenTextures(1, &texture);
+  if (!texture)
+    return RN_ERROR_BACKEND;
+
+  glBindTexture(GL_TEXTURE_2D, texture);
+#ifdef RN_HAS_EGL_IMPORT
+  if (dma)
+    result = rn_gl_bind_dmabuf(state->gl_importer, dma);
+  else
+#endif
+    _upload_pixels(shm, regions, region_count, update);
+
+  if (result == RN_OK && !update) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+
+  glBindTexture(GL_TEXTURE_2D, previous);
+  if (glGetError() != GL_NO_ERROR)
+    result = RN_ERROR_BACKEND;
+  if (update)
+    return result;
+
+  if (result == RN_OK)
+    result = rn_gl_image_from_texture(state, texture, width, height, image);
+  if (result != RN_OK) {
+    glDeleteTextures(1, &texture);
+    return result;
+  }
+
+  struct rn_gl_texture *imported = _texture(ctx, image->texture);
+  imported->borrowed = false;
+  imported->imported = true;
+  imported->shm = shm != NULL;
+  image->premultiplied = dma ? dma->premultiplied : true;
+  image->opaque = shm && shm->opaque;
+  return RN_OK;
+}
+
+static rn_result_t _upload_shm(struct rn_state_t          *state,
+                               const struct rn_shm_desc_t *desc,
+                               const struct rn_box_u32_t *regions, size_t count,
+                               struct rn_image_t *image) {
+#ifdef RN_HAS_EGL_IMPORT
+  if (state->gl_importer && !rn_gl_import_context_current(state))
+    return RN_ERROR_BAD_STATE;
+#endif
+
+  return _import(state, NULL, desc, regions, count, image);
+}
+
+#ifdef RN_HAS_EGL_IMPORT
+static rn_result_t _from_dmabuf(struct rn_state_t             *state,
+                                const struct rn_dmabuf_desc_t *desc,
+                                struct rn_image_t             *image) {
+  rn_result_t result = rn_gl_prepare_imports(state);
+  if (result != RN_OK)
+    return result;
+
+  return _import(state, desc, NULL, NULL, 0, image);
+}
+
+static rn_result_t _acquire_dmabuf(struct rn_state_t       *state,
+                                   const struct rn_image_t *image, int fd) {
+  struct rn_gl_texture *texture = _texture(state->backend.ctx, image->texture);
+  if (!texture || !texture->imported || texture->shm)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (!rn_gl_import_context_current(state))
+    return RN_ERROR_BAD_STATE;
+
+  return rn_gl_wait_acquire(state->gl_importer, fd);
+}
+#endif
+
 static void _damage_scissor(const struct rn_damage_box_t *box,
                             uint32_t                      height) {
   glScissor(box->x1, (GLint)height - box->y2, box->x2 - box->x1,
@@ -459,9 +658,12 @@ static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x,
                           uint32_t y, uint32_t width, uint32_t height) {
   damage->replay_scissors = false;
   rn_damage_prepare(damage, width, height, false);
-  struct rn_damage_target_t *target = damage->frame_target;
+  struct rn_surface_t               *target = damage->frame_target;
+  const struct rn_gl_surface_impl_t *present =
+      &((struct rn_gl_surface *)target)->impl;
+
   if (x || y) {
-    target->history.count = 0;
+    target->history->count = 0;
     rn_damage_region_full(&damage->scene, width, height);
     damage->repair = damage->scene;
   }
@@ -473,10 +675,8 @@ static void _begin_damage(struct rn_damage_state_t *damage, uint32_t x,
 
   struct rn_damage_region_t *repair = &damage->repair;
   if (!rn_damage_region_is_full(repair, width, height)) {
-    unsigned age = target->present.buffer_age
-                       ? target->present.buffer_age(target->present.user)
-                       : 0;
-    if (!rn_damage_history_repair_age(&target->history, repair, age))
+    unsigned age = present->buffer_age ? present->buffer_age(present->user) : 0;
+    if (!rn_damage_history_repair_age(target->history, repair, age))
       rn_damage_region_full(repair, width, height);
   }
 
@@ -544,7 +744,10 @@ static void _clear_damage(const struct rn_damage_state_t *damage) {
 }
 
 static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
-  struct rn_damage_target_t *target = damage->frame_target;
+  struct rn_surface_t               *target = damage->frame_target;
+  const struct rn_gl_surface_impl_t *present =
+      &((struct rn_gl_surface *)target)->impl;
+
   if (damage->partial) {
     RN_PROFILE_SCOPE_NAMED("Runara GL: damage cleanup");
     glDisable(GL_SCISSOR_TEST);
@@ -556,12 +759,12 @@ static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
   }
 
   rn_result_t result = RN_OK;
-  if (valid && target->present.present) {
+  if (valid && present->present) {
     RN_PROFILE_SCOPE_NAMED("Runara GL: present");
     uint32_t width = target->width, height = target->height;
-    if (rn_damage_region_is_full(&damage->scene, width, height)) {
-      result =
-          target->present.present(target->present.user, width, height, NULL);
+    if (!target->partial_present ||
+        rn_damage_region_is_full(&damage->scene, width, height)) {
+      result = present->present(present->user, width, height, NULL);
     } else {
       struct rn_damage_rect_t rects[RN_DAMAGE_RECTS];
       for (unsigned i = 0; i < damage->scene.count; i++) {
@@ -572,17 +775,17 @@ static rn_result_t _end_damage(struct rn_damage_state_t *damage, bool valid) {
       }
 
       const struct rn_damage_t scene = {rects, damage->scene.count};
-      result =
-          target->present.present(target->present.user, width, height, &scene);
+      result = present->present(present->user, width, height, &scene);
+      damage->presented_with_damage = result == RN_OK;
     }
   }
 
   {
     RN_PROFILE_SCOPE_NAMED("Runara GL: update damage history");
     if (valid && result == RN_OK)
-      rn_damage_history_save(&target->history, &damage->scene, 0);
+      rn_damage_history_save(target->history, &damage->scene, 0);
     else
-      target->history.count = 0;
+      target->history->count = 0;
   }
 
   return result;
@@ -595,7 +798,16 @@ static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
   if (!ctx || width > INT_MAX || height > INT_MAX)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  bool damaged_target = ctx->damage && ctx->damage->frame_target;
+  if (!width || !height)
+    return RN_ERROR_BAD_STATE;
+
+  ctx->surface = (struct rn_gl_surface *)backend->surface;
+  bool damaged_target = ctx->damage && ctx->surface;
+  if (ctx->surface && !damaged_target) {
+    ctx->surface->base.width = width;
+    ctx->surface->base.height = height;
+  }
+
   if (damaged_target) {
     _begin_damage(ctx->damage, x, y, width, height);
     if (ctx->damage->skipped)
@@ -603,7 +815,7 @@ static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
   }
 
   if (backend->prepare_frame) {
-    rn_result_t result = rn_backend_prepare_frame(backend);
+    rn_result_t result = backend->prepare_frame(backend->prepare_user);
     if (result != RN_OK) {
       if (damaged_target)
         _end_damage(ctx->damage, false);
@@ -670,8 +882,14 @@ static rn_result_t _end_frame(void *backend_ctx, bool valid) {
     return RN_ERROR_INVALID_ARGUMENT;
 
   rn_result_t result = _gl_check(ctx->log, __func__);
-  if (!ctx->damage_active)
+  if (!ctx->damage_active) {
+    struct rn_gl_surface *surface = ctx->surface;
+    if (valid && result == RN_OK && surface && surface->impl.present)
+      return surface->impl.present(surface->impl.user, surface->base.width,
+                                   surface->base.height, NULL);
+
     return result;
+  }
 
   ctx->damage_active = false;
   rn_result_t present = _end_damage(ctx->damage, valid && result == RN_OK);
@@ -1494,16 +1712,19 @@ static rn_result_t _write_texture(void *backend_ctx,
   return result;
 }
 
-static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
-  struct rn_gl_context *ctx = backend_ctx;
+static rn_result_t _destroy_texture(struct rn_state_t  *state,
+                                    rn_texture_handle_t handle) {
+  struct rn_gl_context *ctx = state->backend.ctx;
 
-  if (!ctx)
-    return;
+#ifdef RN_HAS_EGL_IMPORT
+  if (state->gl_importer && !rn_gl_import_context_current(state))
+    return RN_ERROR_BAD_STATE;
+#endif
 
   struct rn_gl_texture *gpu_texture = _texture(ctx, handle);
 
   if (!gpu_texture)
-    return;
+    return RN_ERROR_INVALID_ARGUMENT;
 
   _RN_GL_LOG_TRACE(ctx->log, "destroying texture %u (GL=%u)",
                    (unsigned int)handle, (unsigned int)gpu_texture->gl_id);
@@ -1512,6 +1733,7 @@ static void _destroy_texture(void *backend_ctx, rn_texture_handle_t handle) {
     glDeleteTextures(1, &gpu_texture->gl_id);
 
   gpu_texture->alive = false;
+  return RN_OK;
 }
 
 static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
@@ -1704,6 +1926,9 @@ void rn_gl_backend_fini(struct rn_backend_impl_t    *backend,
   if (ctx->vertex_array)
     glDeleteVertexArrays(1, &ctx->vertex_array);
 
+  /* the host may tear down its context in the last surface callback */
+  rn_surfaces_fini(backend, alloc);
+
   _RN_GL_LOG_TRACE(ctx->log, "releasing OpenGL backend CPU resources");
 
   ctx->alloc->free(ctx->buffers, ctx->alloc->ctx);
@@ -1716,7 +1941,21 @@ void rn_gl_backend_fini(struct rn_backend_impl_t    *backend,
   memset(backend, 0, sizeof(*backend));
 }
 
-rn_result_t rn_image_from_gl_texture(struct rn_state_t *state, uint32_t texture,
+#ifndef RN_HAS_EGL_IMPORT
+rn_result_t rn_gl_prepare_imports(struct rn_state_t *state) {
+  if (!state || state->backend_type != RN_RENDER_BACKEND_OPENGL)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  return RN_ERROR_BACKEND;
+}
+
+bool rn_gl_import_context_current(const struct rn_state_t *state) {
+  (void)state;
+  return false;
+}
+#endif
+
+rn_result_t rn_gl_image_from_texture(struct rn_state_t *state, uint32_t texture,
                                      uint32_t width, uint32_t height,
                                      struct rn_image_t *out_image) {
 
@@ -1727,7 +1966,10 @@ rn_result_t rn_image_from_gl_texture(struct rn_state_t *state, uint32_t texture,
   /* make sure this state uses the gl backend. */
 
   if (state->backend.create_texture != _create_texture)
-    return RN_ERROR_BACKEND;
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  if (state->renderer.frame_active)
+    return RN_ERROR_BAD_STATE;
 
   struct rn_gl_context *ctx = state->backend.ctx;
 
@@ -1811,6 +2053,9 @@ rn_result_t rn_gl_set_state_preserved(struct rn_state_t *state,
   if (!state || state->backend.create_texture != _create_texture)
     return RN_ERROR_INVALID_ARGUMENT;
 
+  if (rn_frame_busy(state))
+    return RN_ERROR_BAD_STATE;
+
   struct rn_gl_context *ctx = state->backend.ctx;
   ctx->state_preserved = preserved;
 
@@ -1829,32 +2074,41 @@ rn_result_t rn_gl_set_state_preserved(struct rn_state_t *state,
   return RN_OK;
 }
 
-uint32_t rn_gl_image_texture(const struct rn_state_t *state,
-                             const struct rn_image_t *image) {
-  if (!state || !image || state->backend.create_texture != _create_texture ||
+rn_result_t rn_gl_image_get_handles(const struct rn_state_t      *state,
+                                    const struct rn_image_t      *image,
+                                    struct rn_gl_image_handles_t *handles) {
+  if (!state || !image || !handles || !image->width || !image->height ||
+      state->backend_type != RN_RENDER_BACKEND_OPENGL ||
       image->storage != RN_IMAGE_DEDICATED)
-    return 0;
+    return RN_ERROR_INVALID_ARGUMENT;
+
   struct rn_gl_texture *texture = _texture(state->backend.ctx, image->texture);
-  return texture ? texture->gl_id : 0;
+  if (!texture)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  handles->texture = texture->gl_id;
+  return RN_OK;
 }
 
-void rn_gl_adopt_texture(struct rn_state_t       *state,
-                         const struct rn_image_t *image, bool shm) {
-  struct rn_gl_texture *texture = _texture(state->backend.ctx, image->texture);
-  texture->borrowed = false;
-  texture->imported = true;
-  texture->shm = shm;
-}
+rn_result_t rn_gl_surface_create(struct rn_state_t                 *state,
+                                 const struct rn_gl_surface_impl_t *impl,
+                                 struct rn_surface_t              **out) {
+  if (!state || !out || state->backend_type != RN_RENDER_BACKEND_OPENGL)
+    return RN_ERROR_INVALID_ARGUMENT;
 
-bool rn_gl_is_shm(struct rn_state_t *state, const struct rn_image_t *image) {
-  if (!rn_gl_image_texture(state, image))
-    return false;
-  return _texture(state->backend.ctx, image->texture)->shm;
-}
+  *out = NULL;
+  if (!state->renderer_init || rn_frame_busy(state))
+    return RN_ERROR_BAD_STATE;
 
-bool rn_gl_is_dmabuf(struct rn_state_t *state, const struct rn_image_t *image) {
-  if (!rn_gl_image_texture(state, image))
-    return false;
-  const struct rn_gl_texture *texture = _texture(state->backend.ctx, image->texture);
-  return texture->imported && !texture->shm;
+  struct rn_gl_surface *surface = rn_surface_alloc(state, sizeof(*surface));
+  if (!surface)
+    return RN_ERROR_OUT_OF_MEMORY;
+
+  if (impl)
+    surface->impl = *impl;
+
+  surface->base.partial_present = surface->impl.present != NULL;
+  rn_surface_register(state, &surface->base);
+  *out = &surface->base;
+  return RN_OK;
 }

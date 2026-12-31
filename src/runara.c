@@ -171,7 +171,7 @@ enum rn_backend_type_t rn_state_get_backend(const struct rn_state_t *state) {
 
 struct rn_state_t *
 rn_state_init_for_importing(const struct rn_import_options_t *options) {
-  if (!options || !!options->opengl == !!options->vulkan)
+  if (!options || !!options->gl_options == !!options->vk_options)
     return NULL;
 
   struct rn_state_t *state = _allocate_state(&(struct rn_init_options_t){0});
@@ -179,15 +179,15 @@ rn_state_init_for_importing(const struct rn_import_options_t *options) {
     return NULL;
 
 #ifdef RN_HAS_EGL_IMPORT
-  if (options->opengl) {
+  if (options->gl_options) {
     state->backend_type = RN_RENDER_BACKEND_OPENGL;
-    state->backend_init = rn_gl_import_backend(state, options->opengl);
+    state->backend_init = rn_gl_import_backend(state, options->gl_options);
   }
 #endif
 #ifdef RN_HAS_VULKAN
-  if (options->vulkan) {
+  if (options->vk_options) {
     state->backend_type = RN_RENDER_BACKEND_VULKAN;
-    state->backend_init = rn_vk_import_backend(state, options->vulkan);
+    state->backend_init = rn_vk_import_backend(state, options->vk_options);
   }
 #endif
   if (!state->backend_init) {
@@ -273,6 +273,7 @@ void rn_state_fini(struct rn_state_t *state) {
   if (state->renderer_init) {
     assert(state->backend_init);
     rn_renderer_fini(state);
+    state->renderer_init = false;
   }
 
   if (state->backend_init)
@@ -280,7 +281,8 @@ void rn_state_fini(struct rn_state_t *state) {
 
   if (state->gl_importer)
     state->allocator.free(state->gl_importer, state->allocator.ctx);
-  rn_damage_state_fini(state);
+  if (state->damage)
+    state->allocator.free(state->damage, state->allocator.ctx);
   if (state->owns_log_stream)
     fclose(state->log.stream);
 

@@ -40,7 +40,7 @@ int main(void) {
   int                exit_code = EXIT_FAILURE;
   struct rn_state_t *state = NULL;
   GLFWwindow        *window = NULL;
-  struct rn_vk_managed_surface_t *surface = NULL;
+  struct rn_surface_t *surface = NULL;
 
   if (!glfwInit()) {
     fprintf(stderr, "Failed to initialize GLFW\n");
@@ -91,8 +91,6 @@ int main(void) {
             rn_result_to_str(result));
     goto cleanup;
   }
-
-  rn_vk_surface_set_current(state, surface);
 
   /* generate normalized geometry once to keep random generation out of the
    * benchmark */
@@ -200,9 +198,9 @@ int main(void) {
 
 cleanup:
   if (surface) {
-    result = rn_vk_surface_destroy(state, surface);
+    result = rn_surface_destroy(state, surface);
     if (result != RN_OK) {
-      fprintf(stderr, "rn_vk_surface_destroy failed: %s\n",
+      fprintf(stderr, "rn_surface_destroy failed: %s\n",
               rn_result_to_str(result));
       exit_code = EXIT_FAILURE;
     }

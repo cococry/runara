@@ -91,22 +91,12 @@ int main(void) {
   if (!state)
     goto done;
 
-  struct rn_vk_managed_surface_t *surface = NULL;
+  struct rn_surface_t *surface = NULL;
   result = rn_vk_surface_create(state, &surface_impl, &surface);
   if (result != RN_OK)
     goto done;
 
-  rn_vk_surface_set_current(state, surface);
-
-  struct rn_damage_target_t *target;
-  result = rn_damage_target_create(state, NULL, &target);
-  if (result == RN_OK)
-    result = rn_damage_target_set(state, target);
-
-  if (result != RN_OK)
-    goto done;
-
-  bool report_present_damage = rn_vk_incremental_present_enabled(state);
+  bool report_present_damage = rn_surface_supports_partial_present(surface);
   if (report_present_damage) {
     printf("[example]: Drawing and presentation will be done partially, only "
            "the moving rectangle will be rendered and presented each frame.\n");
@@ -174,7 +164,7 @@ int main(void) {
     if (result != RN_OK)
       break;
 
-    if (report_present_damage && rn_vk_frame_presented_with_damage(state)) {
+    if (report_present_damage && rn_frame_presented_with_damage(state)) {
       printf(
           "[example]: Vulkan accepted a presentation with damage regions.\n");
       report_present_damage = false;

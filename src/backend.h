@@ -148,9 +148,24 @@ struct rn_backend_impl_t {
   uint32_t            texture_slots;
   bool                single_texture_batches;
   bool                batch_partial_clear;
-  bool                preparing;
+  bool                busy;
   void               *ctx;
   struct rn_box_u32_t initial_canvas;
+
+  struct rn_surface_t *surfaces, *surface;
+  rn_result_t (*destroy_surface)(void *ctx, struct rn_surface_t *surface,
+                                 bool shutdown);
+
+  rn_result_t (*from_dmabuf)(struct rn_state_t             *state,
+                             const struct rn_dmabuf_desc_t *desc,
+                             struct rn_image_t             *image);
+  rn_result_t (*acquire_dmabuf)(struct rn_state_t       *state,
+                                const struct rn_image_t *image, int fd);
+  rn_result_t (*upload_shm)(struct rn_state_t          *state,
+                            const struct rn_shm_desc_t *desc,
+                            const struct rn_box_u32_t *regions, size_t count,
+                            struct rn_image_t *image);
+  rn_result_t (*export_fence)(struct rn_state_t *state, int *fd);
 
   /* Frame lifecycle */
   rn_prepare_frame_fn_t prepare_frame;
@@ -211,19 +226,12 @@ struct rn_backend_impl_t {
                                const struct rn_texture_array_write_t *write,
                                const void *rgba_pixels, size_t size);
 
-  void (*destroy_texture)(void *ctx, rn_texture_handle_t texture);
+  rn_result_t (*destroy_texture)(struct rn_state_t  *state,
+                                 rn_texture_handle_t texture);
 
   rn_result_t (*set_texture)(void *ctx, uint32_t slot,
                              rn_texture_handle_t texture);
 };
-
-static inline rn_result_t
-rn_backend_prepare_frame(struct rn_backend_impl_t *backend) {
-  backend->preparing = true;
-  rn_result_t result = backend->prepare_frame(backend->prepare_user);
-  backend->preparing = false;
-  return result;
-}
 
 bool rn_backend_implement(struct rn_backend_impl_t      *impl,
                           const struct rn_init_options_t *options,
