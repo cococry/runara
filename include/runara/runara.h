@@ -213,6 +213,14 @@ struct rn_image_t {
 /* Get the human-readable string from an rn_result_t. */
 const char *rn_result_to_str(rn_result_t result);
 
+/* Upload tightly packed RGBA8 pixels to the atlas. If the image is too large
+ * or the atlas is full, it will use a dedicated texture instead. Check
+ * image->storage for the selected storage and release the image with
+ * rn_image_release(). */
+rn_result_t rn_image(struct rn_state_t *state, uint32_t width, uint32_t height,
+                     const void *rgba, size_t byte_count,
+                     struct rn_image_t *image);
+
 /* Upload a dedicated texture to the renderer. Runara returns the created
  * rn_image_t image. Both the image wrapper AND the underlying GPU texture are
  * owned by the renderer. rn_image_release() deallocates the underlying GPU

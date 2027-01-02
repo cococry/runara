@@ -1064,6 +1064,19 @@ rn_result_t rn_end(struct rn_state_t *state) {
   return result == RN_OK ? end_result : result;
 }
 
+rn_result_t rn_image(struct rn_state_t *state, uint32_t width, uint32_t height,
+                     const void *rgba, size_t byte_count,
+                     struct rn_image_t *image) {
+  RN_PROFILE_SCOPE();
+
+  rn_result_t result =
+      rn_image_atlas(state, width, height, rgba, byte_count, image);
+  if (result != RN_ERROR_ATLAS_FULL)
+    return result;
+
+  return rn_image_dedicated(state, width, height, rgba, byte_count, image);
+}
+
 rn_result_t rn_image_dedicated(struct rn_state_t *state, uint32_t width,
                                uint32_t height, const void *rgba,
                                size_t byte_count, struct rn_image_t *image) {
