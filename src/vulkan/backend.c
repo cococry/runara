@@ -26,6 +26,7 @@
 #include "runara/runara.h"
 #include "runara/vulkan.h"
 #include "shaders.h"
+#include "runara-vulkan-dedicated.h"
 #include "src/internal.h"
 #include "src/log.h"
 #include "src/profiling.h"
@@ -35,6 +36,7 @@
 #include <limits.h>
 #include <shaderc/shaderc.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,7 +48,6 @@
 
 #define RN_SUBSYS_NAME             "VULKAN"
 #define RN_VK_MAX_BINDINGS         8u
-#define RN_VK_MAX_TEXTURES         16u
 #define RN_VK_DESCRIPTOR_PAGE_SIZE 128u
 
 #define _VK_TRACE(log, ...)                                                    \
@@ -110,9 +111,9 @@ struct rn_vk_descriptor_page {
 
 struct rn_vk_descriptor_entry {
   VkDescriptorSet                set;
-  rn_texture_handle_t            textures[RN_VK_MAX_TEXTURES];
   uint32_t                       count;
   struct rn_vk_descriptor_entry *next;
+  rn_texture_handle_t            textures[];
 };
 
 struct rn_vk_descriptor_cache {
@@ -131,7 +132,7 @@ struct rn_vk_pipeline {
   uint32_t                         strides[RN_VK_MAX_BINDINGS];
   bool                             alive;
   rn_pipeline_handle_t             parent;
-  VkSampler                        immutable[RN_VK_MAX_TEXTURES];
+  VkSampler                       *immutable;
   uint32_t                         pool_descriptors;
   struct rn_pipeline_desc_t        source;
   struct rn_vertex_buffer_layout_t source_bindings[RN_VK_MAX_BINDINGS];
@@ -270,8 +271,8 @@ struct rn_vk_context {
   bool                                        ycbcr_enabled;
   bool                                        ycbcr_444_enabled;
   uint32_t                                    texture_slots;
+  uint32_t                                    max_descriptors;
   struct rn_vk_conversion                    *conversions;
-  VkSampler                                   immutable_rgb;
   PFN_vkCreateSamplerYcbcrConversionKHR       create_conversion;
   PFN_vkDestroySamplerYcbcrConversionKHR      destroy_conversion;
   struct rn_vk_dmabuf_format_t               *dmabuf_formats;
@@ -291,20 +292,24 @@ struct rn_vk_context {
   struct rn_vk_pipeline *pipelines;
   size_t                 pipeline_count;
 
-  rn_pipeline_handle_t pipeline;
-  VkPipeline           bound_pipeline;
-  rn_buffer_handle_t   vertex_buffers[RN_VK_MAX_BINDINGS];
-  rn_buffer_handle_t   index_buffer;
-  rn_texture_handle_t  bound_textures[RN_VK_MAX_TEXTURES];
-  uint32_t             extent_x, extent_y, extent_width, extent_height;
-  bool                 frame_active;
+  rn_pipeline_handle_t   pipeline;
+  VkPipeline             bound_pipeline;
+  rn_buffer_handle_t     vertex_buffers[RN_VK_MAX_BINDINGS];
+  rn_buffer_handle_t     index_buffer;
+  rn_texture_handle_t   *bound_textures;
+  uint32_t               bound_count;
+  uint32_t               conversion_descriptors;
+  VkSampler             *samplers;
+  VkDescriptorImageInfo *images;
+  uint32_t              *metadata;
+  uint32_t               extent_x, extent_y, extent_width, extent_height;
+  bool                   frame_active;
 
   const struct rn_allocator_t *alloc;
   const struct rn_log_t       *log;
 
-  const char *frag_dedicated;
-  const char *frag_atlas;
-  const char *vert_src;
+  struct rn_vk_spirv_t atlas_shader, dedicated_shader;
+  uint32_t            *compiled_atlas, *compiled_dedicated;
 };
 
 static VkExternalSemaphoreFeatureFlags
@@ -469,6 +474,14 @@ static rn_result_t _acquire_dmabuf(struct rn_state_t       *state,
 #endif
 
 static bool _spirv_valid(struct rn_vk_spirv_t shader);
+static uint32_t _texture_slots(const VkPhysicalDeviceLimits *limits,
+                               uint32_t descriptors);
+static void _free_texture_slots(struct rn_vk_context *ctx);
+static bool _textures_compatible(void *backend_ctx, rn_texture_handle_t first,
+                                 rn_texture_handle_t next);
+static char *_sampler_tree(char *dst, unsigned first, unsigned end);
+static rn_result_t _prepare_shaders(struct rn_vk_context *ctx,
+                                    const char *dedicated, const char *atlas);
 
 #ifdef __linux__
 static rn_result_t _dmabuf_create(struct rn_vk_context          *ctx,
@@ -723,6 +736,146 @@ static bool _spirv_valid(struct rn_vk_spirv_t shader) {
          shader.size % sizeof(uint32_t) == 0 &&
          (uintptr_t)shader.code % _Alignof(uint32_t) == 0 &&
          shader.code[0] == UINT32_C(0x07230203);
+}
+
+static uint32_t _texture_slots(const VkPhysicalDeviceLimits *limits,
+                               uint32_t descriptors) {
+  /* leave room for the color attachment and count all the planes of
+   * the most expensive YCbCr sampler in the binding */
+  if (!descriptors || !limits->maxPerStageResources ||
+      limits->maxPushConstantsSize < 8)
+    return 0;
+
+  uint32_t limit = limits->maxPerStageResources - 1;
+
+  if (limits->maxPerStageDescriptorSamplers < limit)
+    limit = limits->maxPerStageDescriptorSamplers;
+
+  if (limits->maxPerStageDescriptorSampledImages < limit)
+    limit = limits->maxPerStageDescriptorSampledImages;
+
+  if (limits->maxDescriptorSetSamplers < limit)
+    limit = limits->maxDescriptorSetSamplers;
+
+  if (limits->maxDescriptorSetSampledImages < limit)
+    limit = limits->maxDescriptorSetSampledImages;
+
+  limit /= descriptors;
+
+  /* the vertex shader takes the first 8 bytes, then we need one
+   * conversion word per texture */
+  uint32_t words = (limits->maxPushConstantsSize - 8) / sizeof(uint32_t);
+
+  if (words < limit)
+    limit = words;
+
+  return limit < RN_RENDERER_MAX_INSTANCES ? limit : RN_RENDERER_MAX_INSTANCES;
+}
+
+static void _free_texture_slots(struct rn_vk_context *ctx) {
+  const struct rn_allocator_t *alloc = ctx->alloc;
+
+  alloc->free(ctx->bound_textures, alloc->ctx);
+  alloc->free(ctx->samplers, alloc->ctx);
+  alloc->free(ctx->images, alloc->ctx);
+  alloc->free(ctx->metadata, alloc->ctx);
+  free(ctx->compiled_atlas);
+  free(ctx->compiled_dedicated);
+}
+
+static bool _textures_compatible(void *backend_ctx, rn_texture_handle_t first,
+                                 rn_texture_handle_t next) {
+  /* either every immutable sampler in the binding uses YCbCr conversion
+   * or none of them do */
+  struct rn_vk_texture *a = _texture(backend_ctx, first);
+  struct rn_vk_texture *b = _texture(backend_ctx, next);
+
+  return a && b && (a->conversion != NULL) == (b->conversion != NULL);
+}
+
+/* keep the sampler indices constant for Vulkan 1.0, but skip half the
+ * remaining slots at each branch instead of testing them one by one */
+static char *_sampler_tree(char *dst, unsigned first, unsigned end) {
+  if (end - first == 1)
+    return dst + snprintf(dst, 64, "texel = texture(u_textures[%u], uv);", first);
+
+  unsigned mid = first + (end - first) / 2;
+
+  dst += snprintf(dst, 32, "if (slot < %u) {", mid);
+  dst = _sampler_tree(dst, first, mid);
+  dst += snprintf(dst, 16, "} else {");
+  dst = _sampler_tree(dst, mid, end);
+  *dst++ = '}';
+
+  return dst;
+}
+
+/* compile once for both blends and any immutable YCbCr sampler layouts */
+static rn_result_t _prepare_shaders(struct rn_vk_context *ctx,
+                                    const char *dedicated, const char *atlas) {
+  const struct rn_vk_dedicated_spirv_t *variants =
+      &ctx->config.shader_fragment_dedicated_spirv;
+  uint32_t slots = ctx->texture_slots;
+
+  ctx->atlas_shader = ctx->config.shader_fragment_atlas_spirv;
+
+  if (!ctx->atlas_shader.code && atlas) {
+    rn_result_t result = _compile_shader(ctx, atlas, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                         &ctx->compiled_atlas,
+                                         &ctx->atlas_shader.size);
+
+    if (result != RN_OK)
+      return result;
+
+    ctx->atlas_shader.code = ctx->compiled_atlas;
+
+  } else if (!ctx->atlas_shader.code) {
+    ctx->atlas_shader = (struct rn_vk_spirv_t){rn_vk_atlas_spv, rn_vk_atlas_spv_size};
+  }
+
+  if (variants->slots_4.code || variants->slots_8.code || variants->slots_16.code) {
+    ctx->dedicated_shader = slots == 4   ? variants->slots_4
+                            : slots == 8 ? variants->slots_8
+                                         : variants->slots_16;
+
+    if (!ctx->dedicated_shader.code) {
+      _VK_ERROR(ctx->log, "missing precompiled SPIR-V shader for %u texture slots",
+                slots);
+      return RN_ERROR_INVALID_ARGUMENT;
+    }
+
+    return RN_OK;
+  }
+
+  if (!dedicated) {
+    switch (slots) {
+    case 1:
+      ctx->dedicated_shader =
+          (struct rn_vk_spirv_t){rn_vk_single_spv, sizeof(rn_vk_single_spv)};
+      return RN_OK;
+    case 4:
+      ctx->dedicated_shader =
+          (struct rn_vk_spirv_t){rn_vk_dedicated4_spv, rn_vk_dedicated4_spv_size};
+      return RN_OK;
+    case 8:
+      ctx->dedicated_shader =
+          (struct rn_vk_spirv_t){rn_vk_dedicated8_spv, rn_vk_dedicated8_spv_size};
+      return RN_OK;
+    case 16:
+      ctx->dedicated_shader =
+          (struct rn_vk_spirv_t){rn_vk_dedicated_spv, rn_vk_dedicated_spv_size};
+      return RN_OK;
+    default:
+      dedicated = rn_vk_dedicated_glsl;
+      break;
+    }
+  }
+
+  rn_result_t result = _compile_shader(ctx, dedicated, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                       &ctx->compiled_dedicated,
+                                       &ctx->dedicated_shader.size);
+  ctx->dedicated_shader.code = ctx->compiled_dedicated;
+  return result;
 }
 
 static VkExternalSemaphoreFeatureFlags
@@ -1282,11 +1435,8 @@ static rn_result_t _create_device(struct rn_vk_context *ctx) {
 
     vkGetPhysicalDeviceProperties(gpu, &props);
 
-    /* check basic requiremnets for the card */
-
     if (VK_VERSION_MAJOR(props.apiVersion) < 1 ||
-        props.limits.maxPerStageDescriptorSamplers < RN_VK_MAX_TEXTURES ||
-        props.limits.maxPerStageDescriptorSampledImages < RN_VK_MAX_TEXTURES)
+        !_texture_slots(&props.limits, 1))
       continue;
 
     VkFormat format = ctx->mode == RN_VK_TARGET_EXTERNAL
@@ -2654,8 +2804,7 @@ static rn_result_t _begin_frame(struct rn_backend_impl_t *backend, uint32_t x,
     for (uint32_t i = 0; i < RN_VK_MAX_BINDINGS; ++i)
       ctx->vertex_buffers[i] = RN_INVALID_HANDLE;
 
-    for (uint32_t i = 0; i < RN_VK_MAX_TEXTURES; ++i)
-      ctx->bound_textures[i] = RN_INVALID_HANDLE;
+    ctx->bound_count = 0;
 
     VkRect2D scissor = {{(int32_t)x, (int32_t)y}, {width, height}};
 
@@ -3155,7 +3304,7 @@ _create_pipeline_samplers(void                            *backend_ctx,
       desc->vertex_binding_count > RN_VK_MAX_BINDINGS ||
       (desc->vertex_binding_count && !desc->vertex_bindings) ||
       (desc->uniform_binding_count && !desc->uniform_bindings) ||
-      desc->shader > RN_PIPELINE_UI_QUAD_DEDICATED ||
+      desc->shader > RN_PIPELINE_UI_QUAD_DEDICATED_SINGLE ||
       desc->blend > RN_BLEND_PREMULTIPLIED_ALPHA)
     return RN_ERROR_INVALID_ARGUMENT;
 
@@ -3218,9 +3367,8 @@ _create_pipeline_samplers(void                            *backend_ctx,
     }
   }
 
-  /* Atlas uses one combined sampler. Dedicated batches use 16 slots. */
   pipeline.descriptor_count =
-      desc->shader == RN_PIPELINE_UI_QUAD_ATLAS ? 1u : ctx->texture_slots;
+      desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED ? ctx->texture_slots : 1u;
 
   const VkDescriptorSetLayoutBinding sampler_binding = {
       .binding = 0,
@@ -3284,51 +3432,15 @@ _create_pipeline_samplers(void                            *backend_ctx,
   if (result != RN_OK)
     goto fail;
 
-  const uint32_t *frag_spv = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
-                                 ? rn_vk_atlas_spv
-                                 : rn_vk_dedicated_spv;
-  size_t    frag_spv_size = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
-                                ? rn_vk_atlas_spv_size
-                                : rn_vk_dedicated_spv_size;
+  struct rn_vk_spirv_t fragment = ctx->dedicated_shader;
 
-  if (desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED) {
-    if (ctx->texture_slots == 4) {
-      frag_spv = rn_vk_dedicated4_spv;
-      frag_spv_size = rn_vk_dedicated4_spv_size;
-    } else if (ctx->texture_slots == 8) {
-      frag_spv = rn_vk_dedicated8_spv;
-      frag_spv_size = rn_vk_dedicated8_spv_size;
-    }
-  }
+  if (desc->shader == RN_PIPELINE_UI_QUAD_ATLAS)
+    fragment = ctx->atlas_shader;
 
-  const struct rn_vk_dedicated_spirv_t *dedicated =
-      &ctx->config.shader_fragment_dedicated_spirv;
-  struct rn_vk_spirv_t override = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
-                                      ? ctx->config.shader_fragment_atlas_spirv
-                                  : ctx->texture_slots == 4 ? dedicated->slots_4
-                                  : ctx->texture_slots == 8
-                                      ? dedicated->slots_8
-                                      : dedicated->slots_16;
-  const char          *source = desc->shader == RN_PIPELINE_UI_QUAD_ATLAS
-                                    ? ctx->frag_atlas
-                                    : ctx->frag_dedicated;
-  uint32_t            *compiled_spv = NULL;
-  if (override.code) {
-    frag_spv = override.code;
-    frag_spv_size = override.size;
-  } else if (source) {
-    result = _compile_shader(ctx, source, VK_SHADER_STAGE_FRAGMENT_BIT,
-                             &compiled_spv, &frag_spv_size);
-    if (result != RN_OK) {
-      vkDestroyShaderModule(ctx->device, vertex_module, NULL);
-      goto fail;
-    }
+  else if (desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED_SINGLE)
+    fragment = (struct rn_vk_spirv_t){rn_vk_single_spv, sizeof(rn_vk_single_spv)};
 
-    frag_spv = compiled_spv;
-  }
-
-  result = _shader_module(ctx, frag_spv, frag_spv_size, &fragment_module);
-  free(compiled_spv);
+  result = _shader_module(ctx, fragment.code, fragment.size, &fragment_module);
 
   if (result != RN_OK) {
     vkDestroyShaderModule(ctx->device, vertex_module, NULL);
@@ -3487,9 +3599,19 @@ _create_pipeline_samplers(void                            *backend_ctx,
   }
   pipeline.pool_descriptors =
       pool_descriptors ? pool_descriptors : pipeline.descriptor_count;
-  if (samplers)
-    memcpy(pipeline.immutable, samplers,
-           pipeline.descriptor_count * sizeof(*samplers));
+
+  if (samplers) {
+    size_t size = pipeline.descriptor_count * sizeof(*samplers);
+    pipeline.immutable = ctx->alloc->alloc(size, ctx->alloc->ctx);
+
+    if (!pipeline.immutable) {
+      result = RN_ERROR_OUT_OF_MEMORY;
+      goto fail;
+    }
+
+    memcpy(pipeline.immutable, samplers, size);
+  }
+
   pipeline.alive = true;
   *out = (rn_pipeline_handle_t)ctx->pipeline_count;
   ctx->pipelines[ctx->pipeline_count++] = pipeline;
@@ -3519,41 +3641,29 @@ static rn_result_t _create_pipeline(void                            *ctx,
   return _create_pipeline_samplers(ctx, desc, NULL, 0, out);
 }
 
-/* YCbCr samplers must be immutable. we cache layouts/pipelines by the sampler
- * tuple, so RGB and YUV images can stay in the same zero-copy batch. */
+/* reuse the pipeline when the same immutable YCbCr samplers come up again */
 static rn_result_t _sampling_pipeline(struct rn_vk_context   *ctx,
                                       struct rn_vk_pipeline **out) {
   RN_PROFILE_SCOPE();
   struct rn_vk_pipeline *base = *out;
-  VkSampler              samplers[RN_VK_MAX_TEXTURES] = {0};
-  bool                   converted = false;
-  uint32_t               descriptors = 0, maximum = 1;
-  struct rn_vk_texture  *fallback = _texture(ctx, ctx->bound_textures[0]);
-  if (!fallback)
-    return RN_ERROR_BAD_STATE;
-  for (uint32_t i = 0; i < base->descriptor_count; ++i) {
-    struct rn_vk_texture *t = _texture(ctx, ctx->bound_textures[i]);
-    if (!t)
-      t = fallback;
-    samplers[i] = ctx->immutable_rgb;
-    if (t->conversion) {
-      samplers[i] = t->sampler;
-      converted = true;
-      if (t->conversion->descriptors > maximum)
-        maximum = t->conversion->descriptors;
-    }
-  }
-  if (!converted)
+
+  if (!ctx->conversion_descriptors)
     return RN_OK;
 
+  VkSampler *samplers = ctx->samplers;
+
+  for (uint32_t i = ctx->bound_count; i < base->descriptor_count; i++)
+    samplers[i] = samplers[0];
+
   /* all elements of a binding consume the maximum conversion descriptor size */
-  descriptors = maximum * base->descriptor_count;
+  uint32_t descriptors = ctx->conversion_descriptors * base->descriptor_count;
 
   rn_pipeline_handle_t parent = (rn_pipeline_handle_t)(base - ctx->pipelines);
   for (size_t i = 0; i < ctx->pipeline_count; ++i) {
     struct rn_vk_pipeline *p = &ctx->pipelines[i];
     if (p->alive && p->parent == parent + 1 &&
-        !memcmp(p->immutable, samplers, sizeof(samplers))) {
+        !memcmp(p->immutable, samplers,
+                base->descriptor_count * sizeof(*samplers))) {
       *out = p;
       return RN_OK;
     }
@@ -3629,6 +3739,7 @@ static void _destroy_pipeline(void *backend_ctx, rn_pipeline_handle_t handle) {
 
   vkDestroyPipelineLayout(ctx->device, pipeline->layout, NULL);
   vkDestroyDescriptorSetLayout(ctx->device, pipeline->set_layout, NULL);
+  ctx->alloc->free(pipeline->immutable, ctx->alloc->ctx);
   pipeline->alive = false;
 
   if (ctx->pipeline == handle)
@@ -3679,20 +3790,34 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
   RN_PROFILE_SCOPE();
   struct rn_vk_context *ctx = backend_ctx;
 
-  if (!ctx || !ctx->frame_active || slot >= RN_VK_MAX_TEXTURES)
+  if (!ctx || !ctx->frame_active)
     return RN_ERROR_BAD_STATE;
+
   struct rn_vk_texture  *texture = _texture(ctx, handle);
   struct rn_vk_pipeline *pipeline = _pipeline(ctx, ctx->pipeline);
 
-  if (!texture || !pipeline ||
-      (pipeline->shader == RN_PIPELINE_UI_QUAD_ATLAS &&
-       (!texture->array || slot != 0)) ||
-      (pipeline->shader == RN_PIPELINE_UI_QUAD_DEDICATED && texture->array))
+  if (!texture || !pipeline || slot >= pipeline->descriptor_count ||
+      (pipeline->shader == RN_PIPELINE_UI_QUAD_ATLAS) != texture->array)
     return RN_ERROR_INVALID_ARGUMENT;
+
   if (texture->dmabuf && !texture->acquired)
     return RN_ERROR_BAD_STATE;
 
+  /* every batch starts at slot zero, even when we keep the pipeline */
+  if (!slot)
+    ctx->conversion_descriptors = 0;
+
+  ctx->bound_count = slot + 1;
   ctx->bound_textures[slot] = handle;
+  ctx->metadata[slot] = texture->packed_yuv;
+
+  if (texture->conversion) {
+    ctx->samplers[slot] = texture->sampler;
+
+    if (texture->conversion->descriptors > ctx->conversion_descriptors)
+      ctx->conversion_descriptors = texture->conversion->descriptors;
+  }
+
   return RN_OK;
 }
 
@@ -3702,25 +3827,17 @@ static rn_result_t _descriptor_for_draw(struct rn_vk_context  *ctx,
   RN_PROFILE_SCOPE();
   struct rn_vk_descriptor_cache *cache =
       &pipeline->descriptors[ctx->frame_index];
-  const uint32_t      count = pipeline->descriptor_count;
-  rn_texture_handle_t textures[RN_VK_MAX_TEXTURES];
-  rn_texture_handle_t fallback = ctx->bound_textures[0];
-
-  if (!_texture(ctx, fallback))
-    return RN_ERROR_BAD_STATE;
-
-  for (uint32_t slot = 0; slot < count; ++slot) {
-    rn_texture_handle_t handle = ctx->bound_textures[slot];
-    textures[slot] = _texture(ctx, handle) ? handle : fallback;
-  }
+  const uint32_t       count = pipeline->descriptor_count;
+  rn_texture_handle_t *textures = ctx->bound_textures;
+  size_t               size = ctx->bound_count * sizeof(*textures);
 
   /* entries before unused belong to this frame. keep their sets unchanged
    * because earlier draws may still reference them */
   for (struct rn_vk_descriptor_entry *entry = cache->entries;
        entry != cache->unused; entry = entry->next) {
 
-    if (entry->count == count &&
-        !memcmp(textures, entry->textures, count * sizeof(*textures))) {
+    if (entry->count == ctx->bound_count &&
+        !memcmp(textures, entry->textures, size)) {
       /* cache hit */
       *out = entry->set;
       return RN_OK;
@@ -3734,7 +3851,8 @@ static rn_result_t _descriptor_for_draw(struct rn_vk_context  *ctx,
     goto update;
   }
 
-  entry = ctx->alloc->alloc(sizeof(*entry), ctx->alloc->ctx);
+  entry = ctx->alloc->alloc(sizeof(*entry) + count * sizeof(*textures),
+                            ctx->alloc->ctx);
 
   if (!entry)
     return RN_ERROR_OUT_OF_MEMORY;
@@ -3804,11 +3922,11 @@ static rn_result_t _descriptor_for_draw(struct rn_vk_context  *ctx,
   cache->entries = entry;
 
 update:
-  entry->count = count;
-  memcpy(entry->textures, textures, count * sizeof(*textures));
-  VkDescriptorImageInfo images[RN_VK_MAX_TEXTURES] = {0};
+  entry->count = ctx->bound_count;
+  memcpy(entry->textures, textures, size);
+  VkDescriptorImageInfo *images = ctx->images;
 
-  for (uint32_t slot = 0; slot < count; ++slot) {
+  for (uint32_t slot = 0; slot < ctx->bound_count; slot++) {
     struct rn_vk_texture *texture = _texture(ctx, textures[slot]);
 
     images[slot] = (VkDescriptorImageInfo){
@@ -3817,6 +3935,10 @@ update:
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
   }
+
+  /* Vulkan 1.0 needs valid descriptors even in the slots we don't sample */
+  for (uint32_t slot = ctx->bound_count; slot < count; slot++)
+    images[slot] = images[0];
 
   const VkWriteDescriptorSet write = {
       .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -3868,12 +3990,30 @@ rn_result_t _compile_shader(struct rn_vk_context *ctx, const char *glsl,
     return RN_ERROR_OUT_OF_MEMORY;
   }
 
-  const char *slots = ctx->texture_slots == 4   ? "4"
-                      : ctx->texture_slots == 8 ? "8"
-                                                : "16";
+  char slots[12];
+  snprintf(slots, sizeof(slots), "%u", (unsigned)ctx->texture_slots);
   shaderc_compile_options_add_macro_definition(options, "RN_TEXTURE_SLOTS",
                                                strlen("RN_TEXTURE_SLOTS"),
                                                slots, strlen(slots));
+
+  if (glsl == rn_vk_dedicated_glsl) {
+    /* each leaf needs at most 64 bytes and adds at most one branch */
+    char *cases = ctx->alloc->alloc(128u * ctx->texture_slots, ctx->alloc->ctx);
+
+    if (!cases) {
+      shaderc_compile_options_release(options);
+      shaderc_compiler_release(compiler);
+      return RN_ERROR_OUT_OF_MEMORY;
+    }
+
+    char *end = _sampler_tree(cases, 0, ctx->texture_slots);
+    *end = 0;
+
+    shaderc_compile_options_add_macro_definition(options, "RN_TEXTURE_TREE",
+                                                 strlen("RN_TEXTURE_TREE"),
+                                                 cases, end - cases);
+    ctx->alloc->free(cases, ctx->alloc->ctx);
+  }
 
   shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan,
                                          shaderc_env_version_vulkan_1_0);
@@ -3933,7 +4073,9 @@ _draw_indexed_instanced(void                                     *backend_ctx,
   struct rn_vk_pipeline *pipeline = _pipeline(ctx, ctx->pipeline);
   struct rn_vk_buffer   *index = _buffer(ctx, ctx->index_buffer);
 
-  if (!pipeline || !index || draw->index_offset > index->size / 4u ||
+  if (!pipeline || !index || !ctx->bound_count ||
+      ctx->bound_count > pipeline->descriptor_count ||
+      draw->index_offset > index->size / 4u ||
       draw->index_count > index->size / 4u - draw->index_offset)
     return RN_ERROR_BAD_STATE;
 
@@ -3955,17 +4097,10 @@ _draw_indexed_instanced(void                                     *backend_ctx,
   if (result != RN_OK)
     return result;
 
-  if (pipeline->shader == RN_PIPELINE_UI_QUAD_DEDICATED) {
-    uint32_t              metadata[RN_VK_MAX_TEXTURES] = {0};
-    struct rn_vk_texture *fallback = _texture(ctx, ctx->bound_textures[0]);
-    for (uint32_t i = 0; i < pipeline->descriptor_count; ++i) {
-      struct rn_vk_texture *t = _texture(ctx, ctx->bound_textures[i]);
-      metadata[i] = (t ? t : fallback)->packed_yuv;
-    }
+  if (pipeline->shader != RN_PIPELINE_UI_QUAD_ATLAS)
     vkCmdPushConstants(ctx->command_buffer, pipeline->layout,
                        VK_SHADER_STAGE_FRAGMENT_BIT, 8,
-                       pipeline->descriptor_count * sizeof(uint32_t), metadata);
-  }
+                       ctx->bound_count * sizeof(uint32_t), ctx->metadata);
 
   /* bind descriptor set */
   vkCmdBindDescriptorSets(ctx->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -4524,9 +4659,7 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t         *impl,
 
   memset(ctx, 0, sizeof(*ctx));
 
-  ctx->texture_slots = RN_VK_MAX_TEXTURES;
-  ctx->frag_dedicated = frag_dedicated;
-  ctx->frag_atlas = frag_atlas;
+  ctx->max_descriptors = 1;
 
   ctx->alloc = alloc;
   ctx->log = log;
@@ -4608,21 +4741,40 @@ bool rn_vk_backend_implement(struct rn_backend_impl_t         *impl,
   if (_dmabuf_init(ctx) != RN_OK)
     goto failed;
 
-  const struct rn_vk_spirv_t selected =
-      ctx->texture_slots == 4   ? dedicated->slots_4
-      : ctx->texture_slots == 8 ? dedicated->slots_8
-                                : dedicated->slots_16;
-  if ((dedicated->slots_4.code || dedicated->slots_8.code ||
-       dedicated->slots_16.code) &&
-      !selected.code) {
-    _VK_ERROR(log, "missing precompiled SPIR-V shader for %u texture slots",
-              ctx->texture_slots);
+  bool precompiled = dedicated->slots_4.code || dedicated->slots_8.code ||
+                     dedicated->slots_16.code;
+  bool custom = precompiled || frag_dedicated;
+  uint32_t slots = _texture_slots(&ctx->properties.limits, ctx->max_descriptors);
+
+  if (!slots || (custom && slots < 4))
     goto failed;
-  }
+
+  /* existing overrides use the 4, 8 and 16 slot shader interfaces */
+  if (custom)
+    slots = slots >= 16 ? 16 : slots >= 8 ? 8 : 4;
+
+  ctx->texture_slots = slots;
+
+  if (_prepare_shaders(ctx, frag_dedicated, frag_atlas) != RN_OK)
+    goto failed;
+
+  ctx->bound_textures =
+      alloc->alloc(slots * sizeof(*ctx->bound_textures), alloc->ctx);
+  ctx->samplers = alloc->alloc(slots * sizeof(*ctx->samplers), alloc->ctx);
+  ctx->images = alloc->alloc(slots * sizeof(*ctx->images), alloc->ctx);
+  ctx->metadata = alloc->alloc(slots * sizeof(*ctx->metadata), alloc->ctx);
+
+  if (!ctx->bound_textures || !ctx->samplers || !ctx->images || !ctx->metadata)
+    goto failed;
 
   *impl = _rn_vk_dispatch;
   impl->ctx = ctx;
   impl->texture_slots = ctx->texture_slots;
+  impl->single_texture_batches = !custom && slots > 1;
+
+  if (ctx->ycbcr_enabled)
+    impl->textures_compatible = _textures_compatible;
+
   impl->batch_partial_clear = ctx->swap_format == VK_FORMAT_B8G8R8A8_UNORM &&
                               !frag_atlas &&
                               !options->shader_fragment_atlas_spirv.code;
@@ -4637,9 +4789,6 @@ failed:
 
   if (ctx->device)
     vkDeviceWaitIdle(ctx->device);
-
-  if (ctx->device)
-    vkDestroySampler(ctx->device, ctx->immutable_rgb, NULL);
 
   if (ctx->device && ctx->upload_fence)
     vkDestroyFence(ctx->device, ctx->upload_fence, NULL);
@@ -4666,6 +4815,7 @@ failed:
   if (ctx->instance)
     vkDestroyInstance(ctx->instance, NULL);
 
+  _free_texture_slots(ctx);
   alloc->free(ctx->dmabuf_formats, alloc->ctx);
   alloc->free(ctx->acquired_images, alloc->ctx);
   alloc->free(ctx, alloc->ctx);
@@ -4766,7 +4916,6 @@ void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
     if (ctx->buffers[i].alive)
       _destroy_buffer(ctx, (rn_buffer_handle_t)i);
 
-  vkDestroySampler(ctx->device, ctx->immutable_rgb, NULL);
   while (ctx->conversions) {
     struct rn_vk_conversion *c = ctx->conversions;
     ctx->conversions = c->next;
@@ -4798,6 +4947,7 @@ void rn_vk_backend_fini(struct rn_backend_impl_t    *backend,
     vkDestroyInstance(ctx->instance, NULL);
   }
 
+  _free_texture_slots(ctx);
   alloc->free(ctx->dmabuf_formats, alloc->ctx);
   alloc->free(ctx->acquired_images, alloc->ctx);
   alloc->free(ctx->buffers, alloc->ctx);
@@ -5771,22 +5921,6 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
   if (ctx->ycbcr_enabled &&
       (!ctx->create_conversion || !ctx->destroy_conversion))
     return RN_ERROR_BACKEND;
-  const VkSamplerCreateInfo rgb_sampler = {
-      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-      .magFilter = VK_FILTER_LINEAR,
-      .minFilter = VK_FILTER_LINEAR,
-      .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-      .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-      .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-      .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-      .maxAnisotropy = 1.0f,
-  };
-  rn_result_t sampler_result = _result(
-      ctx,
-      vkCreateSampler(ctx->device, &rgb_sampler, NULL, &ctx->immutable_rgb),
-      "vkCreateSampler(immutable RGB)");
-  if (sampler_result != RN_OK)
-    return sampler_result;
 
   ctx->format_properties =
       (PFN_vkGetPhysicalDeviceFormatProperties2KHR)vkGetInstanceProcAddr(
@@ -5900,16 +6034,7 @@ static rn_result_t _dmabuf_init(struct rn_vk_context *ctx) {
     ctx->alloc->free(mods, ctx->alloc->ctx);
   }
 
-  const VkPhysicalDeviceLimits *limits = &ctx->properties.limits;
-  uint32_t                      limit = limits->maxPerStageDescriptorSamplers;
-  if (limits->maxPerStageDescriptorSampledImages < limit)
-    limit = limits->maxPerStageDescriptorSampledImages;
-  if (limits->maxDescriptorSetSamplers < limit)
-    limit = limits->maxDescriptorSetSamplers;
-  if (limits->maxDescriptorSetSampledImages < limit)
-    limit = limits->maxDescriptorSetSampledImages;
-  limit /= max_descriptors;
-  ctx->texture_slots = limit >= 16 ? 16 : limit >= 8 ? 8 : 4;
+  ctx->max_descriptors = max_descriptors;
   return RN_OK;
 }
 

@@ -231,6 +231,10 @@ struct rn_backend_impl_t {
 
   rn_result_t (*set_texture)(void *ctx, uint32_t slot,
                              rn_texture_handle_t texture);
+
+  /* Optional restriction on sharing a descriptor binding. */
+  bool (*textures_compatible)(void *ctx, rn_texture_handle_t first,
+                              rn_texture_handle_t next);
 };
 
 bool rn_backend_implement(struct rn_backend_impl_t      *impl,

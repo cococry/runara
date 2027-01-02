@@ -39,6 +39,13 @@ vec4 convert_yuv(vec4 color, uint info) {
 }
 
 vec4 sample_texture(int slot, vec2 uv) {
+#if RN_TEXTURE_SLOTS == 1
+  return texture(u_textures[0], uv);
+#elif defined(RN_TEXTURE_TREE)
+  vec4 texel;
+  RN_TEXTURE_TREE
+  return texel;
+#else
   /* constant sampler indices keep the shader Vulkan 1.0 compatible without
    shaderSampledImageArrayDynamicIndexing */
 
@@ -85,6 +92,7 @@ vec4 sample_texture(int slot, vec2 uv) {
 #endif
     default: return vec4(1.0);
   }
+#endif
 }
 
 void main() {

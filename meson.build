@@ -110,7 +110,7 @@ if build_vulkan
   vulkan_shaders = custom_target(
     'runara-vulkan-shaders',
     input: ['shaders/ui.vert', 'shaders/atlas.frag', 'shaders/dedicated.frag'],
-    output: 'runara-vulkan-shaders.c',
+    output: ['runara-vulkan-shaders.c', 'runara-vulkan-dedicated.h'],
     command: [
       python,
       files('tools/make_vk_shaders.py'),

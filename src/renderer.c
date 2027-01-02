@@ -175,7 +175,12 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
 
         /* insert the texture into the last batch if we have space */
 
-        if (!batch && last->texture_count < state->backend.texture_slots) {
+        struct rn_backend_impl_t *backend = &state->backend;
+
+        if (!batch && last->texture_count < backend->texture_slots &&
+            (!backend->textures_compatible ||
+             backend->textures_compatible(backend->ctx, last->textures[0],
+                                          texture))) {
           texture_slot = last->texture_count;
           last->textures[last->texture_count++] = texture;
           batch = last;
