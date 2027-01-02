@@ -28,7 +28,6 @@
 #include <stdint.h>
 
 #define RN_RENDERER_MAX_INSTANCES     16384u
-#define RN_RENDERER_MAX_TEXTURE_SLOTS 16u
 #define RN_RENDERER_ATLAS_WIDTH       1024u
 #define RN_RENDERER_ATLAS_HEIGHT      1024u
 #define RN_RENDERER_ATLAS_LAYERS      16u
@@ -49,7 +48,7 @@ struct rn_quad_instance_t {
 struct rn_draw_batch_t {
   bool                 opaque;
   rn_pipeline_handle_t pipeline;
-  rn_texture_handle_t  textures[RN_RENDERER_MAX_TEXTURE_SLOTS];
+  rn_texture_handle_t *textures;
   uint32_t             texture_count;
   uint32_t             first_instance;
   uint32_t             instance_count;

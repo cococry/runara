@@ -100,7 +100,7 @@ struct rn_vertex_buffer_layout_t {
 enum rn_uniform_type_t {
   RN_UNIFORM_VEC2,
   RN_UNIFORM_SAMPLER_2D_ARRAY,
-  RN_UNIFORM_SAMPLER_2D
+  RN_UNIFORM_SAMPLERS_2D
 };
 
 enum rn_shader_stage_t { RN_SHADER_VERTEX, RN_SHADER_FRAGMENT };
@@ -144,7 +144,7 @@ struct rn_draw_indexed_instanced_t {
 struct rn_damage_state_t;
 
 struct rn_backend_impl_t {
-  /* Zero uses the renderer default. */
+  /* Dedicated textures per batch, set by the rendering backend. */
   uint32_t            texture_slots;
   bool                single_texture_batches;
   bool                batch_partial_clear;

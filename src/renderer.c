@@ -28,7 +28,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #define RN_SUBSYS_NAME "RENDERER"
@@ -44,6 +43,9 @@ struct rn_instance_queue_t {
   /* leave room before the first draw for a batched clear */
   struct rn_quad_instance_t
       instances[RN_RENDERER_MAX_INSTANCES + RN_STENCIL_DAMAGE_THRESHOLD];
+  /* we only need room for one new texture per instance, so each batch
+   * can start storing its textures at its first instance */
+  rn_texture_handle_t       textures[RN_RENDERER_MAX_INSTANCES];
   rn_buffer_handle_t       *buffers;
   size_t                    count;
   size_t                    used;
@@ -173,10 +175,7 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
 
         /* insert the texture into the last batch if we have space */
 
-        if (!batch &&
-            last->texture_count < (state->backend.texture_slots
-                                       ? state->backend.texture_slots
-                                       : RN_RENDERER_MAX_TEXTURE_SLOTS)) {
+        if (!batch && last->texture_count < state->backend.texture_slots) {
           texture_slot = last->texture_count;
           last->textures[last->texture_count++] = texture;
           batch = last;
@@ -190,8 +189,11 @@ static rn_result_t _submit_instance(struct rn_state_t               *state,
     /* make new batch */
     batch = &renderer->batches[renderer->batch_count++];
 
+    struct rn_instance_queue_t *queue = (void *)renderer->instances;
+
     *batch = (struct rn_draw_batch_t){
         .pipeline = pipeline,
+        .textures = &queue->textures[renderer->instance_count],
         .first_instance = renderer->instance_count,
         .opaque = opaque,
     };
@@ -302,7 +304,9 @@ static rn_result_t _flush(struct rn_state_t *state) {
     const struct rn_draw_batch_t *batch = &renderer->batches[i];
     rn_pipeline_handle_t pipeline = batch->pipeline;
 
-    if (backend->single_texture_batches && batch->texture_count == 1) {
+    /* keep the multi-texture pipeline if it's already bound for this batch */
+    if (pipeline != active_pipeline && backend->single_texture_batches &&
+        batch->texture_count == 1) {
       if (pipeline == renderer->dedicated_pipeline)
         pipeline = renderer->dedicated_single_pipeline;
       else if (pipeline == renderer->dedicated_premultiplied_pipeline)
@@ -546,14 +550,12 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
     return RN_ERROR_BAD_STATE;
 
   if (!backend->create_buffer || !backend->create_pipeline ||
-      !backend->create_texture_array || !allocator->alloc || !allocator->free)
+      !backend->create_texture_array || !backend->texture_slots ||
+      !allocator->alloc || !allocator->free)
     return RN_ERROR_BAD_STATE;
 
-  RN_TRACE(
-      state->log,
-      "initializing 2D renderer (instances per chunk=%u, dedicated texture slots=%u)",
-      (unsigned)RN_RENDERER_MAX_INSTANCES,
-      (unsigned)RN_RENDERER_MAX_TEXTURE_SLOTS);
+  RN_TRACE(state->log, "initializing 2D renderer (instances per chunk=%u)",
+           (unsigned)RN_RENDERER_MAX_INSTANCES);
 
   memset(renderer, 0, sizeof(*renderer));
   renderer->canvas = backend->initial_canvas;
@@ -628,31 +630,14 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
        .stage = RN_SHADER_VERTEX},
   };
 
-  /* Each sampler is assigned to its matching texture unit at creation. */
-
-  struct rn_uniform_binding_t
-      dedicated_uniforms[RN_RENDERER_MAX_TEXTURE_SLOTS + 1] = {0};
-
-  char sampler_names[RN_RENDERER_MAX_TEXTURE_SLOTS][24];
-
-  for (uint32_t slot = 0; slot < RN_RENDERER_MAX_TEXTURE_SLOTS; slot++) {
-    snprintf(sampler_names[slot], sizeof(sampler_names[slot]), "u_textures[%u]",
-             (unsigned)slot);
-
-    dedicated_uniforms[slot] = (struct rn_uniform_binding_t){
-        .name = sampler_names[slot],
-        .type = RN_UNIFORM_SAMPLER_2D,
-        .stage = RN_SHADER_FRAGMENT,
-        .binding = slot,
-    };
-  }
-
-  dedicated_uniforms[RN_RENDERER_MAX_TEXTURE_SLOTS] =
-      (struct rn_uniform_binding_t){
-          .name = "u_screen_size",
-          .type = RN_UNIFORM_VEC2,
-          .stage = RN_SHADER_VERTEX,
-      };
+  const struct rn_uniform_binding_t dedicated_uniforms[] = {
+      {.name = "u_textures[0]",
+       .type = RN_UNIFORM_SAMPLERS_2D,
+       .stage = RN_SHADER_FRAGMENT},
+      {.name = "u_screen_size",
+       .type = RN_UNIFORM_VEC2,
+       .stage = RN_SHADER_VERTEX},
+  };
 
   const struct rn_pipeline_desc_t atlas_desc = {
       .shader = RN_PIPELINE_UI_QUAD_ATLAS,
@@ -746,7 +731,8 @@ rn_result_t rn_renderer_init(struct rn_state_t *state) {
            (unsigned)RN_RENDERER_ATLAS_HEIGHT,
            (unsigned)RN_RENDERER_ATLAS_LAYERS);
 
-  RN_TRACE(state->log, "High level 2D renderer ready");
+  RN_TRACE(state->log, "2D renderer ready (dedicated texture slots=%u)",
+           (unsigned)backend->texture_slots);
 
   return RN_OK;
 

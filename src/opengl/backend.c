@@ -27,6 +27,7 @@
 #include <glad/glad.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -101,7 +102,7 @@ struct rn_gl_context {
   bool                      state_preserved, vao_bound, viewport_valid;
   bool                      cache_buffer_writes;
   uint32_t                  viewport[4];
-  GLint                     max_texture_units;
+  struct rn_backend_impl_t *backend;
   struct rn_gl_buffer      *buffers;
   size_t                    buffer_count;
   struct rn_gl_texture     *textures;
@@ -119,6 +120,7 @@ struct rn_gl_context {
   const char *frag_atlas;
 };
 
+static char *_frag_dedicated(struct rn_gl_context *ctx);
 #ifdef RN_GL_NO_ERROR_CHECKS
 #define _gl_check(log, operation) RN_OK
 #else
@@ -177,8 +179,10 @@ static rn_result_t _write_buffer(void *backend_ctx, rn_buffer_handle_t handle,
                                  const void *data, size_t size);
 static GLuint _compile_shader(struct rn_gl_context *ctx, GLenum shader_type,
                               const char *source);
-static GLuint _create_shader_program(struct rn_gl_context     *ctx,
-                                     enum rn_shader_pipeline_t shader_pipeline);
+static GLuint _create_shader_program(struct rn_gl_context *ctx,
+                                     const char *fragment_source);
+static rn_result_t _bind_samplers(struct rn_gl_context *ctx, GLuint program,
+                                  const char *name, GLint location);
 static rn_result_t _create_pipeline(void *backend_ctx,
                                     const struct rn_pipeline_desc_t *desc,
                                     rn_pipeline_handle_t *out_handle);
@@ -326,42 +330,49 @@ static const char *_frag_atlas =
     "  }\n"
     "}\n";
 
-static const char *_frag_dedicated =
-    "#version 330 core\n"
-    "\n"
-    "in vec2 v_uv;\n"
-    "in vec4 v_color;\n"
-    "flat in int v_texture_slot;\n"
-    "\n"
-    "uniform sampler2D u_textures[16];\n"
-    "\n"
-    "out vec4 out_color;\n"
-    "\n"
-    "void main() {\n"
-    "  vec4 texel;\n"
-    "\n"
-    "  switch (v_texture_slot) {\n"
-    "    case 0:  texel = texture(u_textures[0], v_uv); break;\n"
-    "    case 1:  texel = texture(u_textures[1], v_uv); break;\n"
-    "    case 2:  texel = texture(u_textures[2], v_uv); break;\n"
-    "    case 3:  texel = texture(u_textures[3], v_uv); break;\n"
-    "    case 4:  texel = texture(u_textures[4], v_uv); break;\n"
-    "    case 5:  texel = texture(u_textures[5], v_uv); break;\n"
-    "    case 6:  texel = texture(u_textures[6], v_uv); break;\n"
-    "    case 7:  texel = texture(u_textures[7], v_uv); break;\n"
-    "    case 8:  texel = texture(u_textures[8], v_uv); break;\n"
-    "    case 9:  texel = texture(u_textures[9], v_uv); break;\n"
-    "    case 10: texel = texture(u_textures[10], v_uv); break;\n"
-    "    case 11: texel = texture(u_textures[11], v_uv); break;\n"
-    "    case 12: texel = texture(u_textures[12], v_uv); break;\n"
-    "    case 13: texel = texture(u_textures[13], v_uv); break;\n"
-    "    case 14: texel = texture(u_textures[14], v_uv); break;\n"
-    "    case 15: texel = texture(u_textures[15], v_uv); break;\n"
-    "    default: texel = vec4(1.0, 0.0, 1.0, 1.0); break;\n"
-    "  }\n"
-    "\n"
-    "  out_color = texel * v_color;\n"
-    "}\n";
+/* we need a case per slot since GLSL 3.30 only lets us index the
+ * sampler array with constants */
+static char *_frag_dedicated(struct rn_gl_context *ctx) {
+  static const char header[] =
+      "#version 330 core\n"
+      "in vec2 v_uv;\n"
+      "in vec4 v_color;\n"
+      "flat in int v_texture_slot;\n"
+      "uniform sampler2D u_textures[%u];\n"
+      "out vec4 out_color;\n"
+      "void main() {\n"
+      "  vec4 texel;\n"
+      "  switch (v_texture_slot) {\n";
+  static const char sample[] =
+      "    case %u: texel = texture(u_textures[%u], v_uv); break;\n";
+  static const char footer[] =
+      "    default: texel = vec4(1.0, 0.0, 1.0, 1.0); break;\n"
+      "  }\n"
+      "  out_color = texel * v_color;\n"
+      "}\n";
+
+  /* leave room for up to ten digits each time we print a slot number */
+  const unsigned slots = ctx->backend->texture_slots;
+  const size_t   base = sizeof(header) + 10 + sizeof(footer);
+  const size_t   per_slot = sizeof(sample) + 20;
+
+  if (slots > (SIZE_MAX - base) / per_slot)
+    return NULL;
+
+  char *source = ctx->alloc->alloc(base + slots * per_slot, ctx->alloc->ctx);
+
+  if (!source)
+    return NULL;
+
+  char *next = source + snprintf(source, base, header, slots);
+
+  for (unsigned i = 0; i < slots; i++)
+    next += snprintf(next, per_slot, sample, i, i);
+
+  memcpy(next, footer, sizeof(footer));
+
+  return source;
+}
 
 static const char *_frag_single_texture =
     "#version 330 core\n"
@@ -1046,20 +1057,15 @@ static GLuint _compile_shader(struct rn_gl_context *ctx, GLenum shader_type,
   return shader;
 }
 
-static GLuint
-_create_shader_program(struct rn_gl_context     *ctx,
-                       enum rn_shader_pipeline_t shader_pipeline) {
+static GLuint _create_shader_program(struct rn_gl_context *ctx,
+                                     const char *fragment_source) {
   GLuint vertex_shader = _compile_shader(ctx, GL_VERTEX_SHADER, _vertex_src);
 
   if (!vertex_shader)
     return 0;
 
-  GLuint fragment_shader = _compile_shader(
-      ctx, GL_FRAGMENT_SHADER,
-      shader_pipeline == RN_PIPELINE_UI_QUAD_ATLAS ? ctx->frag_atlas
-      : shader_pipeline == RN_PIPELINE_UI_QUAD_DEDICATED_SINGLE
-          ? _frag_single_texture
-          : ctx->frag_dedicated);
+  GLuint fragment_shader =
+      _compile_shader(ctx, GL_FRAGMENT_SHADER, fragment_source);
 
   if (!fragment_shader) {
     glDeleteShader(vertex_shader);
@@ -1100,6 +1106,46 @@ _create_shader_program(struct rn_gl_context     *ctx,
   }
 
   return program;
+}
+
+static rn_result_t _bind_samplers(struct rn_gl_context *ctx, GLuint program,
+                                  const char *name, GLint location) {
+  /* don't queue more textures than the custom shader can sample */
+  if (ctx->frag_dedicated) {
+    GLuint index = GL_INVALID_INDEX;
+
+    glGetUniformIndices(program, 1, &name, &index);
+
+    if (index == GL_INVALID_INDEX)
+      return RN_ERROR_BACKEND;
+
+    GLint count = 0;
+
+    glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_SIZE, &count);
+
+    if (count < 1 || (uint32_t)count > ctx->backend->texture_slots)
+      return RN_ERROR_BACKEND;
+
+    ctx->backend->texture_slots = (uint32_t)count;
+  }
+
+  size_t count = ctx->backend->texture_slots;
+
+  if (count > SIZE_MAX / sizeof(GLint))
+    return RN_ERROR_OVERFLOW;
+
+  GLint *units = ctx->alloc->alloc(count * sizeof(*units), ctx->alloc->ctx);
+
+  if (!units)
+    return RN_ERROR_OUT_OF_MEMORY;
+
+  for (size_t i = 0; i < count; i++)
+    units[i] = (GLint)i;
+
+  glUniform1iv(location, (GLsizei)count, units);
+  ctx->alloc->free(units, ctx->alloc->ctx);
+
+  return RN_OK;
 }
 
 static rn_result_t _create_pipeline(void *backend_ctx,
@@ -1144,7 +1190,28 @@ static rn_result_t _create_pipeline(void *backend_ctx,
 
   struct rn_gl_pipeline gpu_pipeline = {.screen_location = -1};
 
-  gpu_pipeline.gl_id = _create_shader_program(ctx, desc->shader);
+  const char *fragment = ctx->frag_dedicated;
+  char       *generated = NULL;
+
+  if (desc->shader == RN_PIPELINE_UI_QUAD_ATLAS)
+    fragment = ctx->frag_atlas;
+
+  else if (desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED_SINGLE)
+    fragment = _frag_single_texture;
+
+  else if (!fragment) {
+    generated = _frag_dedicated(ctx);
+
+    if (!generated)
+      return RN_ERROR_OUT_OF_MEMORY;
+
+    fragment = generated;
+  }
+
+  gpu_pipeline.gl_id = _create_shader_program(ctx, fragment);
+
+  if (generated)
+    ctx->alloc->free(generated, ctx->alloc->ctx);
 
   if (!gpu_pipeline.gl_id)
     return RN_ERROR_BACKEND;
@@ -1204,11 +1271,18 @@ static rn_result_t _create_pipeline(void *backend_ctx,
         gpu_pipeline.screen_height = uniform->f_data[1];
         gpu_pipeline.screen_valid = true;
       }
-    } else if (uniform->type == RN_UNIFORM_SAMPLER_2D ||
-               uniform->type == RN_UNIFORM_SAMPLER_2D_ARRAY)
-      glUniform1i(location, (GLint)uniform->binding);
+    } else if (uniform->type == RN_UNIFORM_SAMPLERS_2D &&
+               desc->shader == RN_PIPELINE_UI_QUAD_DEDICATED &&
+               ctx->backend->texture_slots > 1) {
+      result = _bind_samplers(ctx, gpu_pipeline.gl_id, uniform->name, location);
 
-    else {
+      if (result != RN_OK)
+        goto fail;
+
+    } else if (uniform->type == RN_UNIFORM_SAMPLER_2D_ARRAY ||
+               uniform->type == RN_UNIFORM_SAMPLERS_2D) {
+      glUniform1i(location, (GLint)uniform->binding);
+    } else {
       result = RN_ERROR_INVALID_ARGUMENT;
       goto fail;
     }
@@ -1744,7 +1818,7 @@ static rn_result_t _set_texture(void *backend_ctx, uint32_t slot,
     return RN_ERROR_INVALID_ARGUMENT;
 
   struct rn_gl_texture *gpu_texture = _texture(ctx, handle);
-  if (!gpu_texture || slot >= (uint32_t)ctx->max_texture_units)
+  if (!gpu_texture || slot >= ctx->backend->texture_slots)
     return RN_ERROR_INVALID_ARGUMENT;
 
   glActiveTexture(GL_TEXTURE0 + slot);
@@ -1800,6 +1874,7 @@ static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
   }
 
   memset(ctx, 0, sizeof(*ctx));
+  ctx->backend = impl;
   ctx->damage = damage;
   ctx->cache_buffer_writes = !getenv("RN_GL_FORCE_BUFFER_UPLOAD");
 
@@ -1809,6 +1884,17 @@ static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
     *impl = _rn_gl_dispatch;
     impl->ctx = ctx;
     return true;
+  }
+
+  GLint fragment_units = 0, combined_units = 0;
+
+  glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &fragment_units);
+  glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined_units);
+
+  if (fragment_units < 1 || combined_units < 1) {
+    _RN_GL_LOG_ERROR(log, "failed to query OpenGL texture unit limits");
+    alloc->free(ctx, alloc->ctx);
+    return false;
   }
 
   _RN_GL_LOG_TRACE(log, "creating backend vertex array");
@@ -1824,9 +1910,7 @@ static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
 
   ctx->frag_atlas = frag_atlas ? frag_atlas : _frag_atlas;
   bool single_texture = !frag_dedicated && getenv("RN_GL_SINGLE_TEXTURE");
-  ctx->frag_dedicated = frag_dedicated   ? frag_dedicated
-                        : single_texture ? _frag_single_texture
-                                         : _frag_dedicated;
+  ctx->frag_dedicated = single_texture ? _frag_single_texture : frag_dedicated;
 
   ctx->pipeline = RN_INVALID_HANDLE;
   ctx->index_buffer = RN_INVALID_HANDLE;
@@ -1835,17 +1919,22 @@ static bool _init_backend(bool imports_only, struct rn_backend_impl_t *impl,
        binding_index++)
     ctx->bindings[binding_index].handle = RN_INVALID_HANDLE;
 
-  glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &ctx->max_texture_units);
-
   GLint viewport[4] = {0};
 
   glGetIntegerv(GL_VIEWPORT, viewport);
 
   *impl = _rn_gl_dispatch;
+
+  /* single texture batches can use a simpler shader that avoids the switch with
+   * n_samplers cases. */
   impl->single_texture_batches =
       !frag_dedicated && !getenv("RN_GL_FORCE_MULTI_TEXTURE");
+  impl->texture_slots =
+      (uint32_t)(fragment_units < combined_units ? fragment_units : combined_units);
+
   if (single_texture)
     impl->texture_slots = 1;
+
   impl->ctx = ctx;
   impl->initial_canvas = (struct rn_box_u32_t){
       .x = viewport[0] > 0 ? (uint32_t)viewport[0] : 0,
