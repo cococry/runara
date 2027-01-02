@@ -68,11 +68,26 @@ int main(void) {
 
   rn_text_set_color(text, (rn_color_t){0.88f, 0.9f, 0.94f, 1.0f});
 
-  const char *simple = "Lorem ipsum dolor sit amet.\n"
-                       "\n"
-                       "Consectetur adipiscing elit.\n"
-                       "Sed do eiusmod tempor incididunt.\n"
-                       "Ut labore et dolore magna aliqua.";
+  rn_text_font_handle_t title;
+  result = rn_text_font_at_size(rn_text_font_manager(text), font, 32, &title);
+  if (result != RN_OK)
+    goto cleanup;
+
+  const struct rn_text_styled_span_t spans[] = {
+      {.value = "Runara ", .font = title, .color = {1, 0.8f, 0.4f, 1}},
+      {.value = "wraps these words as ",
+       .font = font,
+       .color = rn_text_color(text)},
+      {.value = "separate lines",
+       .font = font,
+       .color = {1, 0.5f, 0.5f, 1},
+       .strikethrough = true},
+      {.value = " one paragraph, even when the window gets narrower.",
+       .font = font,
+       .color = {0.4f, 0.8f, 1, 1},
+       .underline = true},
+  };
+  const size_t count = sizeof(spans) / sizeof(spans[0]);
   const char *wrapped =
       "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod "
       "tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim "
@@ -106,15 +121,19 @@ int main(void) {
     if (result != RN_OK)
       goto cleanup;
 
-    result = rn_text_render(text, state, 36, 32, simple, font);
+    float                           wrap_width = width > 72 ? width - 72 : 1;
+    struct rn_text_layout_metrics_t metrics;
+    result = rn_text_measure_rich(text, spans, count, wrap_width, &metrics);
     if (result != RN_OK)
       goto cleanup;
 
-    float                    wrap_width = width > 72 ? (float)width - 72 : 1;
-    struct rn_text_layout_t *layout = NULL;
-    result = rn_text_render_wrapped(text, state, 36, 260, wrapped, font,
-                                    wrap_width, &layout);
-    rn_text_layout_release(layout);
+    result = rn_text_render_rich(text, state, 36, 32, spans, count, wrap_width,
+                                 RN_TEXT_ALIGNMENT_LEFT);
+    if (result != RN_OK)
+      goto cleanup;
+
+    result = rn_text_render_wrapped(text, state, 36, 68 + metrics.height,
+                                    wrapped, font, wrap_width);
     if (result != RN_OK)
       goto cleanup;
 

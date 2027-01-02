@@ -50,6 +50,13 @@
       return status_;                                                          \
   } while (0)
 
+struct rn_text_rich_t {
+  const struct rn_text_styled_span_t *spans;
+  size_t                              count;
+  const size_t                       *ends;
+  const char                         *runs_key;
+};
+
 struct rn_text_token_t {
   size_t start, end;
   float  width;
@@ -75,6 +82,8 @@ struct rn_text_shape_t {
   size_t                         references, count;
   struct rn_text_shaped_glyph_t *glyphs;
   rn_text_font_handle_t          font, raster;
+  float                          scale;
+  uint32_t                       size;
   bool                           colored;
 };
 
@@ -100,8 +109,10 @@ struct rn_text_runs_t {
 };
 
 struct rn_text_slice_t {
-  size_t run, first, count;
-  float  width;
+  size_t   run;
+  uint32_t first, count, span;
+  float    width, inset;
+  bool     cut_right;
 };
 
 struct rn_text_line_t {
@@ -151,6 +162,10 @@ struct rn_text_t {
   char                          *emoji;
   char                          *key;
   size_t                         key_capacity;
+  char                          *rich_key;
+  size_t                         rich_capacity;
+  size_t                        *span_ends;
+  size_t                         span_capacity;
   struct rn_text_cache_t shapes, runs, tokens, choices, layouts, preserved;
   struct {
     uint64_t                  key;
@@ -180,6 +195,7 @@ static void        _text_layout_release(void *value);
 static void        _text_preserved_release(void *value);
 static void        _text_array_release(void *value);
 static void        _text_invalidate(struct rn_text_t *text);
+static size_t      _text_key_number(char *key, uint32_t value);
 static rn_result_t _text_key(struct rn_text_t *text, uint32_t font, uint32_t a,
                              uint32_t b, const char *value, size_t length);
 static rn_result_t _text_boundaries(const char *value, size_t length,
@@ -205,29 +221,43 @@ static rn_result_t _text_repair(struct rn_text_t      *text,
 static bool        _text_emoji(const char *value, size_t start, size_t end);
 static rn_result_t _text_itemize(struct rn_text_t      *text,
                                  struct rn_text_runs_t *runs,
-                                 rn_text_font_handle_t  font);
+                                 rn_text_font_handle_t  font,
+                                 const struct rn_text_rich_t *rich);
 static rn_result_t _text_runs(struct rn_text_t *text, const char *value,
                               size_t length, rn_text_font_handle_t font,
+                              const struct rn_text_rich_t *rich,
                               struct rn_text_runs_t **out);
 static bool        _text_finite(float value);
 static bool   _text_boundary(const char *value, size_t length, size_t byte);
 static size_t _text_trim(const char *value, size_t start, size_t end);
+static size_t _text_trim_end(const char *value, size_t start, size_t end);
 static bool   _text_forbidden(const char *value, size_t start, size_t end);
 static float  _text_range_width(const struct rn_text_runs_t *runs, size_t start,
                                 size_t end);
 static rn_result_t _text_tokens(struct rn_text_t            *text,
                                 const struct rn_text_runs_t *runs,
                                 rn_text_font_handle_t        font,
+                                const struct rn_text_rich_t *rich,
                                 struct rn_text_token_t     **out);
-static void        _text_line(struct rn_text_layout_t *layout, size_t start,
-                              size_t end);
+static void _text_split_cluster(const struct rn_text_runs_t *runs,
+                                const struct rn_text_rich_t *rich,
+                                struct rn_text_line_t *line, size_t run,
+                                const struct rn_text_cluster_t *group,
+                                size_t first);
+static void _text_line(struct rn_text_layout_t *layout, size_t start,
+                       size_t end, const struct rn_text_rich_t *rich);
 static rn_result_t _text_metrics(struct rn_text_t            *text,
                                  rn_text_font_handle_t        base,
                                  const struct rn_text_runs_t *runs,
                                  float *ascent, float *height);
 static rn_result_t _text_layout(struct rn_text_t *text, const char *value,
                                 rn_text_font_handle_t font, float width,
-                                bool unwrapped, struct rn_text_layout_t **out);
+                                bool unwrapped,
+                                const struct rn_text_rich_t *rich,
+                                struct rn_text_layout_t **out);
+static rn_result_t _text_rich_layout(
+    struct rn_text_t *text, const struct rn_text_styled_span_t *spans,
+    size_t count, float width, struct rn_text_layout_t **out);
 static float       _text_cluster_caret(const struct rn_text_runs_t    *runs,
                                        const struct rn_text_cluster_t *group,
                                        size_t byte, bool rtl);
@@ -262,11 +292,13 @@ static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
 static rn_result_t
 _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
                  float baseline, const struct rn_text_run_t *run, size_t first,
-                 size_t count, struct rn_rect_t clip);
+                 size_t count, struct rn_rect_t clip,
+                 const struct rn_text_styled_span_t *span);
 static rn_result_t
 _text_draw_line(struct rn_text_t *text, struct rn_state_t *state, float x,
                 float baseline, const struct rn_text_layout_t *layout,
-                const struct rn_text_line_t *line, struct rn_rect_t clip);
+                const struct rn_text_line_t *line, struct rn_rect_t clip,
+                const struct rn_text_styled_span_t *spans);
 static void        _text_visible(const struct rn_text_layout_metrics_t *metrics,
                                  float y, float top, float bottom, bool complete,
                                  size_t *first, size_t *last);
@@ -275,6 +307,15 @@ static rn_result_t _text_render_state(struct rn_text_t  *text,
 static rn_result_t _text_draw_rect(struct rn_state_t *state,
                                    struct rn_rect_t rect, struct rn_rect_t clip,
                                    struct rn_color_t color);
+static rn_result_t _text_draw_layout(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const struct rn_text_layout_t *layout, float width,
+    rn_text_alignment_t alignment, bool auto_rtl,
+    const struct rn_text_styled_span_t *spans);
+static rn_result_t _text_render_wrapped(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const char *value, rn_text_font_handle_t font, float width,
+    rn_text_alignment_t alignment);
 
 static char *_text_copy(const char *value, size_t length) {
   if (length == SIZE_MAX)
@@ -440,6 +481,18 @@ static void _text_invalidate(struct rn_text_t *text) {
   _text_cache_clear(&text->choices);
 }
 
+static size_t _text_key_number(char *key, uint32_t value) {
+  /* the digits can go backwards since we only compare keys for equality */
+  size_t i = 0;
+  do {
+    key[i++] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value);
+
+  key[i++] = ':';
+  return i;
+}
+
 static rn_result_t _text_key(struct rn_text_t *text, uint32_t font, uint32_t a,
                              uint32_t b, const char *value, size_t length) {
   if (length > INT_MAX || length > SIZE_MAX - 64)
@@ -455,20 +508,9 @@ static rn_result_t _text_key(struct rn_text_t *text, uint32_t font, uint32_t a,
     text->key_capacity = capacity;
   }
 
-  /* most lookups use a small font id and two zeros. write each number
-   * least significant digit first so we can build the key in one pass. */
-  const uint32_t fields[] = {font, a, b};
-  size_t         prefix = 0;
-  for (size_t i = 0; i < 3; i++) {
-    uint32_t n = fields[i];
-    do {
-      text->key[prefix++] = (char)('0' + n % 10);
-      n /= 10;
-    } while (n);
-
-    text->key[prefix++] = ':';
-  }
-
+  size_t prefix = _text_key_number(text->key, font);
+  prefix += _text_key_number(text->key + prefix, a);
+  prefix += _text_key_number(text->key + prefix, b);
   memcpy(text->key + prefix, value, length);
   text->key[prefix + length] = 0;
   return RN_OK;
@@ -544,6 +586,8 @@ static rn_result_t _text_shape(struct rn_text_t     *text,
   shape->references = 1;
   shape->font = font;
   shape->raster = raster;
+  shape->scale = text->scale;
+  shape->size = size;
   shape->colored = metrics.colored;
   rn_result_t result = rn_text_font_shape_text_with_props(
       text->fonts, value, length, level, hb_script_to_iso15924_tag(script),
@@ -847,7 +891,19 @@ static bool _text_emoji(const char *value, size_t start, size_t end) {
 
 static rn_result_t _text_itemize(struct rn_text_t      *text,
                                  struct rn_text_runs_t *runs,
-                                 rn_text_font_handle_t  font) {
+                                 rn_text_font_handle_t  font,
+                                 const struct rn_text_rich_t *rich) {
+  if (rich) {
+    /* a style boundary can't split a combining sequence or an emoji */
+    size_t count = (size_t)arrlen(runs->graphemes);
+    for (size_t span = 0; span < rich->count; span++) {
+      size_t end = rich->ends[span];
+      size_t g = _text_lower(runs->graphemes, count, end);
+      if (g == count || runs->graphemes[g] != end)
+        return RN_ERROR_INVALID_ARGUMENT;
+    }
+  }
+
   if (runs->length + 1 > SIZE_MAX / sizeof(size_t))
     return RN_ERROR_OVERFLOW;
 
@@ -902,6 +958,7 @@ static rn_result_t _text_itemize(struct rn_text_t      *text,
       rn_text_font_handle_t font;
     }     *items = NULL;
     size_t g = _text_lower(runs->graphemes, arrlen(runs->graphemes), start);
+    size_t span = rich ? _text_lower(rich->ends, rich->count, start + 1) : 0;
     hb_script_t script = HB_SCRIPT_UNKNOWN;
     for (; g + 1 < (size_t)arrlen(runs->graphemes) && runs->graphemes[g] < end;
          g++) {
@@ -917,6 +974,14 @@ static rn_result_t _text_itemize(struct rn_text_t      *text,
       if (current != HB_SCRIPT_COMMON && current != HB_SCRIPT_INHERITED &&
           current != HB_SCRIPT_UNKNOWN)
         script = current;
+
+      if (rich) {
+        while (a >= rich->ends[span]) {
+          span++;
+        }
+
+        font = rich->spans[span].font;
+      }
 
       rn_text_font_handle_t selected = font;
       if (text->emoji && _text_emoji(runs->value, a, b)) {
@@ -976,11 +1041,15 @@ static rn_result_t _text_itemize(struct rn_text_t      *text,
 
 static rn_result_t _text_runs(struct rn_text_t *text, const char *value,
                               size_t length, rn_text_font_handle_t font,
+                              const struct rn_text_rich_t *rich,
                               struct rn_text_runs_t **out) {
-  RN_TEXT_TRY(_text_key(text, font, 0, 0, value, length));
+  if (!rich)
+    RN_TEXT_TRY(_text_key(text, font, 0, 0, value, length));
+
   uint32_t requested_size;
   RN_TEXT_TRY(rn_text_font_requested_size(text->fonts, font, &requested_size));
-  struct rn_text_runs_t *runs = _text_cache_get(&text->runs, text->key);
+  struct rn_text_runs_t *runs =
+      _text_cache_get(&text->runs, rich ? rich->runs_key : text->key);
   if (runs) {
     runs->references++;
     *out = runs;
@@ -1005,13 +1074,14 @@ static rn_result_t _text_runs(struct rn_text_t *text, const char *value,
     result = _text_boundaries(value, length, UBRK_WORD, &runs->words);
 
   if (result == RN_OK && length)
-    result = _text_itemize(text, runs, font);
+    result = _text_itemize(text, runs, font, rich);
 
-  if (result == RN_OK)
+  if (result == RN_OK && !rich)
     result = _text_key(text, font, 0, 0, value, length);
 
   if (result == RN_OK)
-    result = _text_cache_put(&text->runs, text->key, runs);
+    result = _text_cache_put(&text->runs, rich ? rich->runs_key : text->key,
+                             runs);
 
   if (result != RN_OK) {
     _text_runs_release(runs);
@@ -1044,6 +1114,21 @@ static size_t _text_trim(const char *value, size_t start, size_t end) {
       break;
 
     i = next;
+  }
+
+  return (size_t)i;
+}
+
+static size_t _text_trim_end(const char *value, size_t start, size_t end) {
+  int32_t i = (int32_t)end;
+  while (i > (int32_t)start) {
+    int32_t previous = i;
+    UChar32 ch;
+    U8_PREV(value, (int32_t)start, previous, ch);
+    if (!u_isWhitespace(ch))
+      break;
+
+    i = previous;
   }
 
   return (size_t)i;
@@ -1100,9 +1185,13 @@ static float _text_range_width(const struct rn_text_runs_t *runs, size_t start,
 static rn_result_t _text_tokens(struct rn_text_t            *text,
                                 const struct rn_text_runs_t *runs,
                                 rn_text_font_handle_t        font,
+                                const struct rn_text_rich_t *rich,
                                 struct rn_text_token_t     **out) {
-  RN_TEXT_TRY(_text_key(text, font, 0, 0, runs->value, runs->length));
-  struct rn_text_token_t *tokens = _text_cache_get(&text->tokens, text->key);
+  if (!rich)
+    RN_TEXT_TRY(_text_key(text, font, 0, 0, runs->value, runs->length));
+
+  const char *key = rich ? rich->runs_key : text->key;
+  struct rn_text_token_t *tokens = _text_cache_get(&text->tokens, key);
   if (tokens) {
     *out = tokens;
     return RN_OK;
@@ -1127,7 +1216,7 @@ static rn_result_t _text_tokens(struct rn_text_t            *text,
   if (!tokens)
     arrsetcap(tokens, 1);
 
-  rn_result_t result = _text_cache_put(&text->tokens, text->key, tokens);
+  rn_result_t result = _text_cache_put(&text->tokens, key, tokens);
   if (result != RN_OK) {
     arrfree(tokens);
     return result;
@@ -1137,8 +1226,40 @@ static rn_result_t _text_tokens(struct rn_text_t            *text,
   return RN_OK;
 }
 
+static void _text_split_cluster(const struct rn_text_runs_t *runs,
+                                const struct rn_text_rich_t *rich,
+                                struct rn_text_line_t *line, size_t run,
+                                const struct rn_text_cluster_t *group,
+                                size_t first) {
+  /* keep a ligature intact and clip each color to its part of the glyph */
+  size_t last = _text_lower(rich->ends, rich->count, group->end);
+  bool   rtl = runs->runs[run].rtl;
+  for (size_t i = first; i <= last; i++) {
+    size_t span = rtl ? last - (i - first) : i;
+    size_t start = span == first ? group->start : rich->ends[span - 1];
+    size_t end = span == last ? group->end : rich->ends[span];
+    if (start == end)
+      continue;
+
+    float left = _text_cluster_caret(runs, group, rtl ? end : start, rtl);
+    float right = _text_cluster_caret(runs, group, rtl ? start : end, rtl);
+    struct rn_text_slice_t slice = {
+        .run = run,
+        .first = group->first,
+        .count = group->count,
+        .span = (uint32_t)span,
+        .width = right - left,
+        .inset = left,
+        .cut_right = i != last,
+    };
+    arrput(line->slices, slice);
+  }
+
+  line->width += group->advance;
+}
+
 static void _text_line(struct rn_text_layout_t *layout, size_t start,
-                       size_t end) {
+                       size_t end, const struct rn_text_rich_t *rich) {
   /* lines borrow glyph slices from the paragraph instead of reshaping words */
   struct rn_text_line_t line = {.start = start, .end = end};
   for (ptrdiff_t r = 0; r < arrlen(layout->runs->runs); r++) {
@@ -1150,12 +1271,30 @@ static void _text_line(struct rn_text_layout_t *layout, size_t start,
     for (ptrdiff_t c = 0; c < arrlen(run->clusters); c++) {
       const struct rn_text_cluster_t *group = &run->clusters[c];
       if (group->start < end && group->end > start) {
+        line.rtl |= run->rtl;
+        if (rich) {
+          size_t span = _text_lower(rich->ends, rich->count, group->start + 1);
+          bool   split = group->end > rich->ends[span];
+          if (slice.count && (slice.span != span || split)) {
+            arrput(line.slices, slice);
+            line.width += slice.width;
+            slice = (struct rn_text_slice_t){.run = (size_t)r};
+          }
+
+          if (split) {
+            _text_split_cluster(layout->runs, rich, &line, (size_t)r, group,
+                                span);
+            continue;
+          }
+
+          slice.span = (uint32_t)span;
+        }
+
         if (!slice.count)
           slice.first = group->first;
 
         slice.count += group->count;
         slice.width += group->advance;
-        line.rtl |= run->rtl;
       } else if (slice.count) {
         arrput(line.slices, slice);
         line.width += slice.width;
@@ -1214,23 +1353,43 @@ static rn_result_t _text_metrics(struct rn_text_t            *text,
 
 static rn_result_t _text_layout(struct rn_text_t *text, const char *value,
                                 rn_text_font_handle_t font, float width,
-                                bool unwrapped, struct rn_text_layout_t **out) {
+                                bool unwrapped,
+                                const struct rn_text_rich_t *rich,
+                                struct rn_text_layout_t **out) {
   if (!text || !value || !out || !_text_finite(width) || width < 0)
     return RN_ERROR_INVALID_ARGUMENT;
 
-  size_t   length = strlen(value);
+  size_t   length = rich ? rich->ends[rich->count - 1] : strlen(value);
   uint32_t bits;
   memcpy(&bits, &width, sizeof(bits));
-  RN_TEXT_TRY(_text_key(text, font, bits, unwrapped, value, length));
-  struct rn_text_layout_t *layout = _text_cache_get(&text->layouts, text->key);
+  if (!rich)
+    RN_TEXT_TRY(_text_key(text, font, bits, unwrapped, value, length));
+
+  struct rn_text_layout_t *layout =
+      _text_cache_get(&text->layouts, rich ? text->rich_key : text->key);
   if (layout) {
     layout->references++;
     *out = layout;
     return RN_OK;
   }
 
+  if (rich) {
+    /* use the largest face for line spacing even if it only draws spaces */
+    uint32_t largest = 0;
+    for (size_t i = 0; i < rich->count; i++) {
+      uint32_t              size;
+      rn_text_font_handle_t face = rich->spans[i].font;
+      RN_TEXT_TRY(rn_text_font_requested_size(text->fonts, face, &size));
+      size_t start = i ? rich->ends[i - 1] : 0;
+      if (size > largest && rich->ends[i] > start) {
+        largest = size;
+        font = face;
+      }
+    }
+  }
+
   struct rn_text_runs_t *runs;
-  RN_TEXT_TRY(_text_runs(text, value, length, font, &runs));
+  RN_TEXT_TRY(_text_runs(text, value, length, font, rich, &runs));
   layout = calloc(1, sizeof(*layout));
   if (!layout) {
     _text_runs_release(runs);
@@ -1251,13 +1410,13 @@ static rn_result_t _text_layout(struct rn_text_t *text, const char *value,
     size_t start = 0;
     for (size_t end = 0; end <= length; end++) {
       if (end == length || value[end] == '\n') {
-        _text_line(layout, start, end);
+        _text_line(layout, start, end, rich);
         start = end + 1;
       }
     }
   } else {
     struct rn_text_token_t *tokens;
-    result = _text_tokens(text, runs, font, &tokens);
+    result = _text_tokens(text, runs, font, rich, &tokens);
     if (result != RN_OK) {
       _text_layout_release(layout);
       return result;
@@ -1272,7 +1431,7 @@ static rn_result_t _text_layout(struct rn_text_t *text, const char *value,
           (token->end - token->start == 2 && value[token->start] == '\r' &&
            value[token->start + 1] == '\n')) {
         _text_line(layout, start == SIZE_MAX ? token->start : start,
-                   token->start);
+                   token->start, rich);
         start = SIZE_MAX;
         used = 0;
         end = token->end;
@@ -1280,8 +1439,9 @@ static rn_result_t _text_layout(struct rn_text_t *text, const char *value,
       }
 
       if (start == SIZE_MAX || (used != 0 && used + token->width >= width)) {
+        /* a space at a soft break would push the visible text to the left */
         if (start != SIZE_MAX)
-          _text_line(layout, start, end);
+          _text_line(layout, start, _text_trim_end(value, start, end), rich);
 
         start = _text_trim(value, token->start, token->end);
         end = token->end;
@@ -1293,18 +1453,21 @@ static rn_result_t _text_layout(struct rn_text_t *text, const char *value,
     }
 
     if (start != SIZE_MAX && start < end)
-      _text_line(layout, start, end);
+      _text_line(layout, start, end, rich);
 
     if (length && (value[length - 1] == '\n' || value[length - 1] == '\r'))
-      _text_line(layout, length, length);
+      _text_line(layout, length, length, rich);
   }
 
   layout->metrics.line_count = (size_t)arrlen(layout->lines);
   layout->metrics.height =
       layout->metrics.line_count * layout->metrics.line_height;
-  result = _text_key(text, font, bits, unwrapped, value, length);
+  if (!rich)
+    result = _text_key(text, font, bits, unwrapped, value, length);
+
   if (result == RN_OK)
-    result = _text_cache_put(&text->layouts, text->key, layout);
+    result = _text_cache_put(&text->layouts, rich ? text->rich_key : text->key,
+                             layout);
 
   if (result != RN_OK) {
     _text_layout_release(layout);
@@ -1315,6 +1478,92 @@ static rn_result_t _text_layout(struct rn_text_t *text, const char *value,
   layout->references++;
   *out = layout;
   return RN_OK;
+}
+
+static rn_result_t _text_rich_layout(
+    struct rn_text_t *text, const struct rn_text_styled_span_t *spans,
+    size_t count, float width, struct rn_text_layout_t **out) {
+  if (!text || (!spans && count) || !_text_finite(width) || width < 0)
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  *out = NULL;
+  if (!count)
+    return RN_OK;
+
+  /* leave room for the width and count, then two numbers per span.
+   * each number needs at most ten digits and a separator. */
+  if (count > UINT32_MAX || count > (SIZE_MAX - 32) / 22)
+    return RN_ERROR_OVERFLOW;
+
+  if (count > text->span_capacity) {
+    size_t *ends = realloc(text->span_ends, count * sizeof(*ends));
+    if (!ends)
+      return RN_ERROR_OUT_OF_MEMORY;
+
+    text->span_ends = ends;
+    text->span_capacity = count;
+  }
+
+  size_t length = 0;
+  for (size_t i = 0; i < count; i++) {
+    const struct rn_text_styled_span_t *span = &spans[i];
+    if (!span->value)
+      return RN_ERROR_INVALID_ARGUMENT;
+
+    size_t bytes = span->length ? span->length : strlen(span->value);
+    if (bytes > INT_MAX - length)
+      return RN_ERROR_OVERFLOW;
+
+    if (span->length && memchr(span->value, 0, bytes))
+      return RN_ERROR_INVALID_ARGUMENT;
+
+    length += bytes;
+    text->span_ends[i] = length;
+  }
+
+  if (length > SIZE_MAX - 32 - count * 22)
+    return RN_ERROR_OVERFLOW;
+
+  size_t capacity = length + 32 + count * 22;
+  if (capacity > text->rich_capacity) {
+    char *key = realloc(text->rich_key, capacity);
+    if (!key)
+      return RN_ERROR_OUT_OF_MEMORY;
+
+    text->rich_key = key;
+    text->rich_capacity = capacity;
+  }
+
+  /* plain keys start with digits. only the layout needs the width, and
+   * colors and decorations can change without touching any cache. */
+  uint32_t bits;
+  memcpy(&bits, &width, sizeof(bits));
+  char *key = text->rich_key;
+  *key++ = 'r';
+  key += _text_key_number(key, bits);
+  const struct rn_text_rich_t rich = {
+      .spans = spans,
+      .count = count,
+      .ends = text->span_ends,
+      .runs_key = key,
+  };
+
+  *key++ = 'r';
+  key += _text_key_number(key, (uint32_t)count);
+  for (size_t i = 0; i < count; i++) {
+    key += _text_key_number(key, spans[i].font);
+    key += _text_key_number(key, (uint32_t)text->span_ends[i]);
+  }
+
+  /* ICU sees one paragraph, including words split across style boundaries */
+  size_t start = 0;
+  for (size_t i = 0; i < count; i++) {
+    memcpy(key + start, spans[i].value, text->span_ends[i] - start);
+    start = text->span_ends[i];
+  }
+
+  key[length] = 0;
+  return _text_layout(text, key, spans[0].font, width, false, &rich, out);
 }
 
 static float _text_cluster_caret(const struct rn_text_runs_t    *runs,
@@ -1457,7 +1706,8 @@ _text_preserved_paragraph(struct rn_text_t                  *text,
   char *display;
   RN_TEXT_TRY(_text_expand(value, length, &display));
   struct rn_text_runs_t *runs;
-  rn_result_t result = _text_runs(text, display, strlen(display), font, &runs);
+  rn_result_t result =
+      _text_runs(text, display, strlen(display), font, NULL, &runs);
   free(display);
   if (result != RN_OK)
     return result;
@@ -1557,7 +1807,7 @@ _text_preserved_paragraph(struct rn_text_t                  *text,
         break;
 
       struct rn_text_runs_t *line_runs;
-      result = _text_runs(text, line, strlen(line), font, &line_runs);
+      result = _text_runs(text, line, strlen(line), font, NULL, &line_runs);
       free(line);
       if (result != RN_OK)
         break;
@@ -1805,26 +2055,31 @@ static rn_result_t _text_measure_run_exact(struct rn_text_t *text, float x,
 static rn_result_t
 _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
                  float baseline, const struct rn_text_run_t *run, size_t first,
-                 size_t count, struct rn_rect_t clip) {
+                 size_t count, struct rn_rect_t clip,
+                 const struct rn_text_styled_span_t *span) {
   if (clip.width <= 0 || clip.height <= 0)
     return RN_OK;
 
   const struct rn_text_shape_t *shape = run->shape;
-  uint32_t                      size;
-  RN_TEXT_TRY(rn_text_font_requested_size(text->fonts, shape->font, &size));
-  double scaled = round((double)size * text->scale);
-  if (scaled > INT_MAX / 64)
-    return RN_ERROR_OVERFLOW;
+  uint32_t                      size = shape->size;
 
-  /* retained layouts keep their advances, but use the current device scale */
-  rn_text_font_handle_t raster;
-  RN_TEXT_TRY(rn_text_font_at_size(text->fonts, shape->font,
-                                   (uint32_t)fmax(1, scaled), &raster));
+  /* only retained layouts can outlive a change in device scale */
+  rn_text_font_handle_t raster = shape->raster;
+  if (shape->scale != text->scale) {
+    double scaled = round((double)size * text->scale);
+    if (scaled > INT_MAX / 64)
+      return RN_ERROR_OVERFLOW;
+
+    RN_TEXT_TRY(rn_text_font_at_size(text->fonts, shape->font,
+                                     (uint32_t)fmax(1, scaled), &raster));
+  }
 
   float             pixel_baseline = roundf(baseline * text->scale);
   float             margin = size * 2.0f;
-  struct rn_color_t color =
-      shape->colored ? (struct rn_color_t){1, 1, 1, 1} : text->color;
+  struct rn_color_t color = span ? span->color : text->color;
+  if (shape->colored)
+    color = (struct rn_color_t){1, 1, 1, span ? span->color.a : 1};
+
   for (size_t i = first; i < first + count; i++) {
     const struct rn_text_shaped_glyph_t *shaped = &shape->glyphs[i];
     float                                glyph_x = x + shaped->x_off;
@@ -1876,12 +2131,43 @@ _text_draw_slice(struct rn_text_t *text, struct rn_state_t *state, float x,
 static rn_result_t
 _text_draw_line(struct rn_text_t *text, struct rn_state_t *state, float x,
                 float baseline, const struct rn_text_layout_t *layout,
-                const struct rn_text_line_t *line, struct rn_rect_t clip) {
+                const struct rn_text_line_t *line, struct rn_rect_t clip,
+                const struct rn_text_styled_span_t *spans) {
   for (ptrdiff_t s = 0; s < arrlen(line->slices); s++) {
     const struct rn_text_slice_t *slice = &line->slices[s];
     const struct rn_text_run_t   *run = &layout->runs->runs[slice->run];
-    RN_TEXT_TRY(_text_draw_slice(text, state, x, baseline, run, slice->first,
-                                 slice->count, clip));
+    const struct rn_text_styled_span_t *span =
+        spans ? &spans[slice->span] : NULL;
+    struct rn_rect_t region = clip;
+    if (slice->inset || slice->cut_right) {
+      float right = clip.x + clip.width;
+      if (slice->inset)
+        region.x = fmaxf(clip.x, x);
+
+      if (slice->cut_right)
+        right = fminf(right, x + slice->width);
+
+      region.width = right - region.x;
+    }
+
+    RN_TEXT_TRY(_text_draw_slice(text, state, x - slice->inset, baseline, run,
+                                 slice->first, slice->count, region, span));
+    if (span && (span->underline || span->strikethrough)) {
+      float            scale = text->scale;
+      float            size = run->shape->size;
+      float            thickness = fmaxf(1, roundf(size * scale / 16)) / scale;
+      struct rn_rect_t rect = {x, 0, slice->width, thickness};
+      if (span->underline) {
+        rect.y = roundf((baseline + size * 0.1f) * scale) / scale;
+        RN_TEXT_TRY(_text_draw_rect(state, rect, clip, span->color));
+      }
+
+      if (span->strikethrough) {
+        rect.y = roundf((baseline - size * 0.3f) * scale) / scale;
+        RN_TEXT_TRY(_text_draw_rect(state, rect, clip, span->color));
+      }
+    }
+
     x += slice->width;
   }
 
@@ -1943,6 +2229,52 @@ static rn_result_t _text_draw_rect(struct rn_state_t *state,
   return rn_draw_rect(state, rect, color);
 }
 
+static rn_result_t _text_draw_layout(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const struct rn_text_layout_t *layout, float width,
+    rn_text_alignment_t alignment, bool auto_rtl,
+    const struct rn_text_styled_span_t *spans) {
+  struct rn_rect_t clip = _text_clip(text, state);
+  float            height = layout->metrics.line_height;
+  size_t           first, last;
+  _text_visible(&layout->metrics, y, clip.y, clip.y + clip.height, false,
+                &first, &last);
+  for (size_t i = first; i < last; i++) {
+    const struct rn_text_line_t *line = &layout->lines[i];
+    float                        offset = 0;
+    if (alignment == RN_TEXT_ALIGNMENT_CENTER)
+      offset = (width - line->width) * 0.5f;
+    else if (alignment == RN_TEXT_ALIGNMENT_RIGHT || (auto_rtl && line->rtl))
+      offset = width - line->width;
+
+    RN_TEXT_TRY(_text_draw_line(text, state, x + offset,
+                                y + layout->metrics.ascender + i * height,
+                                layout, line, clip, spans));
+  }
+
+  return RN_OK;
+}
+
+static rn_result_t _text_render_wrapped(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const char *value, rn_text_font_handle_t font, float width,
+    rn_text_alignment_t alignment) {
+  if (!_text_finite(x) || !_text_finite(y))
+    return RN_ERROR_INVALID_ARGUMENT;
+
+  RN_TEXT_TRY(_text_render_state(text, state));
+  struct rn_text_layout_t *layout;
+  RN_TEXT_TRY(_text_layout(text, value, font, width, false, NULL, &layout));
+
+  /* alignment only moves the lines, so all three helpers share the layout */
+  bool        auto_rtl = alignment == RN_TEXT_ALIGNMENT_LEFT;
+  rn_result_t result =
+      _text_draw_layout(text, state, x, y, layout, width, alignment, auto_rtl,
+                        NULL);
+  _text_layout_release(layout);
+  return result;
+}
+
 rn_result_t rn_text_init(struct rn_text_t **text) {
   if (!text)
     return RN_ERROR_INVALID_ARGUMENT;
@@ -1989,6 +2321,8 @@ void rn_text_fini(struct rn_text_t *text) {
   arrfree(text->fallback_fonts);
   free(text->emoji);
   free(text->key);
+  free(text->rich_key);
+  free(text->span_ends);
   rn_text_font_manager_fini(text->fonts);
   free(text);
 }
@@ -2141,16 +2475,18 @@ rn_result_t rn_text_load_font(struct rn_text_t *text, const char *path,
   return RN_OK;
 }
 
-rn_result_t rn_text_measure_with_options(
-    struct rn_text_t *text, const char *value, rn_text_font_handle_t font,
-    struct rn_text_layout_options_t options, struct rn_text_layout_t **layout) {
-  return _text_layout(text, value, font, options.max_width, false, layout);
-}
+rn_result_t rn_text_measure_rich(struct rn_text_t *text,
+                                 const struct rn_text_styled_span_t *spans,
+                                 size_t count, float width,
+                                 struct rn_text_layout_metrics_t *metrics) {
+  if (!metrics)
+    return RN_ERROR_INVALID_ARGUMENT;
 
-rn_result_t rn_text_measure(struct rn_text_t *text, const char *value,
-                            rn_text_font_handle_t     font,
-                            struct rn_text_layout_t **layout) {
-  return _text_layout(text, value, font, 0x1.fffffep127f, false, layout);
+  struct rn_text_layout_t *layout;
+  RN_TEXT_TRY(_text_rich_layout(text, spans, count, width, &layout));
+  *metrics = layout ? layout->metrics : (struct rn_text_layout_metrics_t){0};
+  rn_text_layout_release(layout);
+  return RN_OK;
 }
 
 rn_result_t rn_text_measure_exact(struct rn_text_t *text, float x, float y,
@@ -2160,7 +2496,8 @@ rn_result_t rn_text_measure_exact(struct rn_text_t *text, float x, float y,
     return RN_ERROR_INVALID_ARGUMENT;
 
   struct rn_text_preserved_layout_t *layout;
-  RN_TEXT_TRY(rn_text_preserved_layout(text, value, font, width, &layout));
+  RN_TEXT_TRY(
+      rn_text_preserved_layout_create(text, value, font, width, &layout));
   if (layout->exact_valid && layout->exact_x == x && layout->exact_y == y &&
       layout->exact_scale == text->scale) {
     *bounds = layout->exact_bounds;
@@ -2199,6 +2536,19 @@ rn_result_t rn_text_measure_exact(struct rn_text_t *text, float x, float y,
   return result;
 }
 
+rn_result_t rn_text_layout_create(struct rn_text_t *text, const char *value,
+                                  rn_text_font_handle_t font,
+                                  struct rn_text_layout_t **layout) {
+  return _text_layout(text, value, font, 0x1.fffffep127f, false, NULL, layout);
+}
+
+rn_result_t rn_text_layout_create_with_options(
+    struct rn_text_t *text, const char *value, rn_text_font_handle_t font,
+    struct rn_text_layout_options_t options, struct rn_text_layout_t **layout) {
+  return _text_layout(text, value, font, options.max_width, false, NULL,
+                      layout);
+}
+
 void rn_text_layout_retain(struct rn_text_layout_t *layout) {
   if (layout)
     layout->references++;
@@ -2218,9 +2568,9 @@ rn_result_t rn_text_layout_metrics(const struct rn_text_layout_t   *layout,
   return RN_OK;
 }
 
-rn_result_t rn_text_preserved_layout(struct rn_text_t *text, const char *value,
-                                     rn_text_font_handle_t font, float width,
-                                     struct rn_text_preserved_layout_t **out) {
+rn_result_t rn_text_preserved_layout_create(
+    struct rn_text_t *text, const char *value, rn_text_font_handle_t font,
+    float width, struct rn_text_preserved_layout_t **out) {
   if (!text || !value || !out || !_text_finite(width) || width < 0)
     return RN_ERROR_INVALID_ARGUMENT;
 
@@ -2401,7 +2751,7 @@ rn_result_t rn_text_caret_x(struct rn_text_t *text, const char *value,
     return RN_ERROR_INVALID_ARGUMENT;
 
   struct rn_text_runs_t *runs;
-  RN_TEXT_TRY(_text_runs(text, value, strlen(value), font, &runs));
+  RN_TEXT_TRY(_text_runs(text, value, strlen(value), font, NULL, &runs));
   *x = _text_caret(runs, byte);
   _text_runs_release(runs);
   return RN_OK;
@@ -2414,7 +2764,7 @@ rn_result_t rn_text_caret_at_x(struct rn_text_t *text, const char *value,
     return RN_ERROR_INVALID_ARGUMENT;
 
   struct rn_text_runs_t *runs;
-  RN_TEXT_TRY(_text_runs(text, value, strlen(value), font, &runs));
+  RN_TEXT_TRY(_text_runs(text, value, strlen(value), font, NULL, &runs));
   *byte = _text_hit(runs, x, nearest);
   _text_runs_release(runs);
   return RN_OK;
@@ -2435,7 +2785,7 @@ rn_result_t rn_text_selection_spans(struct rn_text_t *text, const char *value,
   *spans = NULL;
   *count = 0;
   struct rn_text_runs_t *runs;
-  RN_TEXT_TRY(_text_runs(text, value, length, font, &runs));
+  RN_TEXT_TRY(_text_runs(text, value, length, font, NULL, &runs));
   _text_spans(runs, start, end, spans);
   *count = (size_t)arrlen(*spans);
   _text_runs_release(runs);
@@ -2467,28 +2817,14 @@ rn_text_preserved_caret_at(struct rn_text_t                        *text,
 rn_result_t rn_text_render_layout(struct rn_text_t  *text,
                                   struct rn_state_t *state, float x, float y,
                                   const struct rn_text_layout_t *layout,
-                                  float width, bool centered) {
+                                  float width, rn_text_alignment_t alignment) {
   if (!layout || !_text_finite(x) || !_text_finite(y) || !_text_finite(width) ||
-      width < 0)
+      width < 0 || (unsigned)alignment > RN_TEXT_ALIGNMENT_RIGHT)
     return RN_ERROR_INVALID_ARGUMENT;
 
   RN_TEXT_TRY(_text_render_state(text, state));
-  struct rn_rect_t clip = _text_clip(text, state);
-  float            height = layout->metrics.line_height;
-  size_t           first, last;
-  _text_visible(&layout->metrics, y, clip.y, clip.y + clip.height, false,
-                &first, &last);
-  for (size_t i = first; i < last; i++) {
-    const struct rn_text_line_t *line = &layout->lines[i];
-    float offset = centered    ? (width - line->width) * 0.5f
-                   : line->rtl ? width - line->width
-                               : 0;
-    RN_TEXT_TRY(_text_draw_line(text, state, x + offset,
-                                y + layout->metrics.ascender + i * height,
-                                layout, line, clip));
-  }
-
-  return RN_OK;
+  return _text_draw_layout(text, state, x, y, layout, width, alignment, false,
+                           NULL);
 }
 
 rn_result_t rn_text_render(struct rn_text_t *text, struct rn_state_t *state,
@@ -2499,7 +2835,8 @@ rn_result_t rn_text_render(struct rn_text_t *text, struct rn_state_t *state,
 
   RN_TEXT_TRY(_text_render_state(text, state));
   struct rn_text_layout_t *layout;
-  RN_TEXT_TRY(_text_layout(text, value, font, 0x1.fffffep127f, true, &layout));
+  RN_TEXT_TRY(
+      _text_layout(text, value, font, 0x1.fffffep127f, true, NULL, &layout));
   struct rn_rect_t clip = _text_clip(text, state);
   rn_result_t      result = RN_OK;
   size_t           first, last;
@@ -2514,7 +2851,7 @@ rn_result_t rn_text_render(struct rn_text_t *text, struct rn_state_t *state,
       break;
 
     result = _text_draw_line(text, state, x, top + layout->metrics.ascender,
-                             layout, &layout->lines[i], clip);
+                             layout, &layout->lines[i], clip, NULL);
     if (result != RN_OK)
       break;
   }
@@ -2526,35 +2863,42 @@ rn_result_t rn_text_render(struct rn_text_t *text, struct rn_state_t *state,
 rn_result_t rn_text_render_wrapped(struct rn_text_t  *text,
                                    struct rn_state_t *state, float x, float y,
                                    const char           *value,
-                                   rn_text_font_handle_t font, float width,
-                                   struct rn_text_layout_t **out) {
-  if (!out)
-    return RN_ERROR_INVALID_ARGUMENT;
-
-  *out = NULL;
-  RN_TEXT_TRY(_text_render_state(text, state));
-  struct rn_text_layout_t *layout;
-  RN_TEXT_TRY(_text_layout(text, value, font, width, false, &layout));
-  rn_result_t result =
-      rn_text_render_layout(text, state, x, y, layout, width, false);
-  if (result != RN_OK) {
-    _text_layout_release(layout);
-    return result;
-  }
-
-  *out = layout;
-  return RN_OK;
+                                   rn_text_font_handle_t font, float width) {
+  return _text_render_wrapped(text, state, x, y, value, font, width,
+                              RN_TEXT_ALIGNMENT_LEFT);
 }
 
 rn_result_t rn_text_render_centered(struct rn_text_t  *text,
                                     struct rn_state_t *state, float x, float y,
                                     const char           *value,
                                     rn_text_font_handle_t font, float width) {
+  return _text_render_wrapped(text, state, x, y, value, font, width,
+                              RN_TEXT_ALIGNMENT_CENTER);
+}
+
+rn_result_t rn_text_render_right_aligned(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const char *value, rn_text_font_handle_t font, float width) {
+  return _text_render_wrapped(text, state, x, y, value, font, width,
+                              RN_TEXT_ALIGNMENT_RIGHT);
+}
+
+rn_result_t rn_text_render_rich(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const struct rn_text_styled_span_t *spans, size_t count, float width,
+    rn_text_alignment_t alignment) {
+  if (!_text_finite(x) || !_text_finite(y) ||
+      (unsigned)alignment > RN_TEXT_ALIGNMENT_RIGHT)
+    return RN_ERROR_INVALID_ARGUMENT;
+
   RN_TEXT_TRY(_text_render_state(text, state));
   struct rn_text_layout_t *layout;
-  RN_TEXT_TRY(_text_layout(text, value, font, width, false, &layout));
-  rn_result_t result =
-      rn_text_render_layout(text, state, x, y, layout, width, true);
+  RN_TEXT_TRY(_text_rich_layout(text, spans, count, width, &layout));
+  if (!layout)
+    return RN_OK;
+
+  rn_result_t result = _text_draw_layout(text, state, x, y, layout, width,
+                                         alignment, false, spans);
   _text_layout_release(layout);
   return result;
 }
@@ -2570,7 +2914,7 @@ rn_result_t rn_text_render_viewport(struct rn_text_t  *text,
 
   RN_TEXT_TRY(_text_render_state(text, state));
   struct rn_text_layout_t *layout;
-  RN_TEXT_TRY(_text_layout(text, value, font, width, false, &layout));
+  RN_TEXT_TRY(_text_layout(text, value, font, width, false, NULL, &layout));
   struct rn_rect_t clip = _text_clip(text, state);
   rn_result_t      result = RN_OK;
   size_t           first, last;
@@ -2588,7 +2932,7 @@ rn_result_t rn_text_render_viewport(struct rn_text_t  *text,
     float                        offset = line->rtl ? width - line->width : 0;
     result =
         _text_draw_line(text, state, x + offset, top + layout->metrics.ascender,
-                        layout, line, clip);
+                        layout, line, clip, NULL);
     if (result != RN_OK)
       break;
   }
@@ -2629,7 +2973,7 @@ rn_text_render_preserved(struct rn_text_t *text, struct rn_state_t *state,
       const struct rn_text_run_t *run = &runs->runs[r];
       RN_TEXT_TRY(_text_draw_slice(text, state, cursor,
                                    top + layout->metrics.ascender, run, 0,
-                                   run->shape->count, clip));
+                                   run->shape->count, clip, NULL));
       cursor += run->width;
     }
   }
@@ -2647,7 +2991,8 @@ rn_result_t rn_text_render_preformatted(struct rn_text_t *text,
 
   RN_TEXT_TRY(_text_render_state(text, state));
   struct rn_text_preserved_layout_t *layout;
-  RN_TEXT_TRY(rn_text_preserved_layout(text, value, font, width, &layout));
+  RN_TEXT_TRY(
+      rn_text_preserved_layout_create(text, value, font, width, &layout));
   rn_result_t result = rn_text_render_preserved(text, state, x, y, layout);
   rn_text_preserved_layout_release(layout);
   return result;

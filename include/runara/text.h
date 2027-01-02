@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-/* Handle to a font registered with a font manager. */
+/* Identifies a font face and pixel size within a font manager. */
 typedef uint32_t rn_text_font_handle_t;
 
 /* Opaque handle to a font manager. */
@@ -15,150 +15,172 @@ struct rn_text_font_manager_t;
 struct rn_text_t;
 /* Opaque handle to a text layout. */
 struct rn_text_layout_t;
-/* Opaque handle to a preserved text layout. A preserved text layout keeps the
- * text's structure by preserving indentation, blank lines, explicit line
- * breaks, tabs, etc.  */
+/* A text layout that preserves indentation, blank lines, explicit line
+ * breaks and tabs, along with their offsets in the original text. */
 struct rn_text_preserved_layout_t;
 
-/* A loaded text glyph. */
+/* A rasterized glyph and its position relative to the baseline. */
 struct rn_text_glyph_t {
   /* The width of the glyph in pixels. */
   uint32_t width;
   /* The height of the glyph in pixels. */
   uint32_t height;
-  /* The x bearing of the glyph in pixels. */
+  /* The horizontal distance from the pen to the bitmap's left edge. */
   int32_t bearing_x;
-  /* The y bearing of the glyph in pixels. */
+  /* The height of the bitmap's top edge above the baseline in pixels. */
   int32_t bearing_y;
-  /* Tightly packed RGBA color data of the loaded glyph (width * height * 4
-   * total bytes). */
+  /* Tightly packed RGBA8 pixels, four bytes per pixel. */
   const uint8_t *pixels;
 };
 
-/* Data associated with a shaped glyph. */
+/* A shaped glyph with advances and offsets in pixels. */
 struct rn_text_shaped_glyph_t {
-  /* The glyph index returned from HarfBuzz. */
+  /* The glyph index within the font face. */
   uint32_t glyph_idx;
-  /* The cluster returned from HarfBuzz. */
+  /* The byte offset of the glyph's cluster in the UTF-8 input. */
   uint32_t cluster;
 
-  /* The x advance returned from HarfBuzz. */
+  /* The horizontal advance to the next glyph. */
   float x_adv;
-  /* The y advance returned from HarfBuzz. */
+  /* The vertical advance to the next glyph. */
   float y_adv;
-  /* The x offset returned from HarfBuzz. */
+  /* The horizontal offset from the pen position. */
   float x_off;
-  /* The y offset returned from HarfBuzz. */
+  /* The vertical offset from the pen position. */
   float y_off;
 };
 
-/* Metrics of a loaded font.  */
+/* Font metrics at the selected raster size. */
 struct rn_text_font_metrics_t {
-  /* The requested size in pixels with which the font should load glyphs. */
+  /* The requested font size in pixels. */
   uint32_t requested_size;
-  /* The actual size in pixels at which the font loads glyphs. */
+  /* The size in pixels used to rasterize glyphs. */
   uint32_t raster_size;
   /* The ascender of the font in pixels. */
   int32_t ascender;
-  /* The descender of the font in pixels. */
+  /* The distance below the baseline in pixels. */
   int32_t descender;
   /* The line height of the font in pixels. */
   int32_t line_height;
-  /* The scale of the font in pixels. */
+  /* The ratio of requested size to raster size. */
   float scale;
-  /* Whether or not the font is colored (emoji fonts are colored, for example). */
+  /* True if Runara treats the face as a color font. */
   bool colored;
 };
 
-/* Initialize the font manager. Initializes the FreeType library. Passes an
- * allocated value to *manager. */
+/* Initializes FreeType and stores a new font manager in *manager. */
 rn_result_t rn_text_font_manager_init(struct rn_text_font_manager_t **manager);
-/* Tear down the font manager. */
+/* Releases the font manager, its fonts and its cached glyphs. */
 void rn_text_font_manager_fini(struct rn_text_font_manager_t *manager);
-/* Loads a font at a given path, face index and pixel size. */
+/* Registers the face at the requested pixel size and stores its handle
+ * in *font. The manager opens the face on first use. */
 rn_result_t rn_text_font_load(struct rn_text_font_manager_t *manager,
                               const char *path, uint32_t size,
                               uint32_t face_index, rn_text_font_handle_t *font);
-/* Returns an entry of the given font handle at the given size if cached and
- * otherwise creates it. */
+/* Stores a handle to the same face at the requested pixel size in *resized.
+ * The manager reuses a matching handle when available. */
 rn_result_t rn_text_font_at_size(struct rn_text_font_manager_t *manager,
                                  rn_text_font_handle_t font, uint32_t size,
                                  rn_text_font_handle_t *resized);
-/* Returns RN_OK if the font backed by the handle is scalable,
- * RN_ERROR_INVALID_ARGUMENT if not. */
+/* Returns RN_OK for a scalable font or RN_ERROR_INVALID_ARGUMENT if the face
+ * cannot be opened or scaled. */
 rn_result_t rn_text_font_is_scalable(struct rn_text_font_manager_t *manager,
                                      rn_text_font_handle_t          font);
-/* Get metrics of a given font by handle. */
+/* Writes the font's raster metrics and scale factor to *metrics. */
 rn_result_t rn_text_font_metrics(struct rn_text_font_manager_t *manager,
                                  rn_text_font_handle_t          font,
                                  struct rn_text_font_metrics_t *metrics);
-/* Return the size in pixels of the font backed by the font handle. */
+/* Writes the requested font size in pixels to *size. */
 rn_result_t rn_text_font_requested_size(struct rn_text_font_manager_t *manager,
                                         rn_text_font_handle_t          font,
                                         uint32_t                      *size);
-/* Get the ascender of a font by handle. */
+/* Writes the distance above the baseline in raster pixels to *ascender. */
 rn_result_t rn_text_font_ascender(struct rn_text_font_manager_t *manager,
                                   rn_text_font_handle_t          font,
                                   int32_t                       *ascender);
-/* Get the descender of a font by handle. */
+/* Writes the distance below the baseline in raster pixels to *descender. */
 rn_result_t rn_text_font_descender(struct rn_text_font_manager_t *manager,
                                    rn_text_font_handle_t          font,
                                    int32_t                       *descender);
-/* Get the line height of a font. */
+/* Writes the line height in raster pixels to *height. */
 rn_result_t rn_text_font_line_height(struct rn_text_font_manager_t *manager,
                                      rn_text_font_handle_t          font,
                                      int32_t                       *height);
-/* Get the scale of a font. */
+/* Writes the ratio of requested size to raster size to *scale. */
 rn_result_t rn_text_font_scale(struct rn_text_font_manager_t *manager,
                                rn_text_font_handle_t font, float *scale);
-/* Writes true into *colored if the font is colored and false if not.  */
+/* Sets *colored to true for faces with fixed bitmap sizes, which Runara treats
+ * as color fonts. */
 rn_result_t rn_text_font_is_colored(struct rn_text_font_manager_t *manager,
                                     rn_text_font_handle_t font, bool *colored);
-/* Retrieves a cached glyph by index if it was already loaded or loads it if
- * not, and puts it into *glyph. */
+/* Stores a pointer to the cached glyph in *glyph, rasterizing it on first use.
+ * The font manager owns the glyph and its pixels. */
 rn_result_t
 rn_text_font_get_or_load_glyph(struct rn_text_font_manager_t *manager,
                                rn_text_font_handle_t font, uint32_t glyph_index,
                                const struct rn_text_glyph_t **glyph);
-/* Retrieve shaped glyphs of a given text with a given font and shaping
- * properties. The glyphs are put into *glyphs and the number of glyphs is put
- * into *count. */
+/* Shapes a UTF-8 byte range using the bidirectional level and ISO 15924
+ * script tag. The result is an array of *count glyphs in *glyphs.
+ * The caller releases the array with rn_text_font_shaped_glyphs_free(). */
 rn_result_t rn_text_font_shape_text_with_props(
     struct rn_text_font_manager_t *manager, const char *text, size_t length,
     uint8_t bidi_level, uint32_t script_tag, rn_text_font_handle_t font,
     struct rn_text_shaped_glyph_t **glyphs, size_t *count);
-/* Frees shaped glyphs. */
+/* Frees the glyph array returned by rn_text_font_shape_text_with_props(). */
 void rn_text_font_shaped_glyphs_free(struct rn_text_shaped_glyph_t *glyphs);
-/* Writes true into *supported if the font supports the text with the given
- * properties and false if not. */
+/* Sets *supported to true if shaping the UTF-8 byte range with the given
+ * bidirectional level and script tag produces no missing glyphs. */
 rn_result_t rn_text_font_supports_text(struct rn_text_font_manager_t *manager,
                                        rn_text_font_handle_t          font,
                                        const char *text, size_t length,
                                        uint8_t bidi_level, uint32_t script_tag,
                                        bool *supported);
 
+/* Horizontal alignment of each line within the rendering width. */
+typedef enum rn_text_alignment_t {
+  RN_TEXT_ALIGNMENT_LEFT,
+  RN_TEXT_ALIGNMENT_CENTER,
+  RN_TEXT_ALIGNMENT_RIGHT
+} rn_text_alignment_t;
+
+/* A UTF-8 fragment of a rich text paragraph. Adjacent spans join without
+ * extra spaces or line breaks. Span boundaries must fall between graphemes.
+ * The renderer borrows the array and strings only for the current call. */
+struct rn_text_styled_span_t {
+  const char *value;
+  /* The font handle selects both the face and its size. */
+  rn_text_font_handle_t font;
+  /* The foreground and decoration color, including opacity. Color glyphs
+   * keep their own RGB values and use the span's opacity. */
+  struct rn_color_t color;
+  bool              underline;
+  bool              strikethrough;
+  /* The byte length excludes the terminator. Zero selects a null-terminated
+   * string. Embedded null bytes are invalid. */
+  size_t length;
+};
+
 /* Text layout options. */
 struct rn_text_layout_options_t {
-  /* Maximum width in pixels of a line in the laid out text (relative to the
-   * starting x position of the text). */
+  /* The wrapping width in logical pixels. */
   float max_width;
 };
 
-/* Text layout metrics. */
+/* Text layout metrics in logical pixels. */
 struct rn_text_layout_metrics_t {
-  /* The width of the laid out text. */
+  /* The width of the widest line. */
   float width;
-  /* The height of the laid out text. */
+  /* The total height of all lines. */
   float height;
-  /* The line height of the laid out text. */
+  /* The distance between consecutive baselines. */
   float line_height;
-  /* The ascender of the laid out text. */
+  /* The distance from the top of a line to its baseline. */
   float ascender;
-  /* The number of lines in the laid out text. */
+  /* The number of lines after wrapping. */
   size_t line_count;
 };
 
-/* A line of text in preserved text. */
+/* A displayed row and its source range in a preserved layout. */
 struct rn_text_preserved_line_t {
   /* The starting byte offset of the line in the original text. */
   size_t source_start;
@@ -181,188 +203,203 @@ struct rn_text_span_t {
   float right;
 };
 
-/* Initialize the text renderer and its font manager. Passes an allocated value
- * to *text. Text strings are UTF-8 and text offsets are measured in bytes. */
+/* Creates a text renderer with its own font manager and stores it in *text.
+ * Text uses UTF-8 and offsets count bytes. Layout and rendering coordinates
+ * are in logical pixels. */
 rn_result_t rn_text_init(struct rn_text_t **text);
-/* Tear down the text renderer and its font manager. */
+/* Releases the text renderer, its cached layouts and its font manager. */
 void rn_text_fini(struct rn_text_t *text);
-/* Get the font manager owned by the text renderer. Do not free it separately. */
+/* Returns the font manager owned by the text renderer. */
 struct rn_text_font_manager_t *rn_text_font_manager(struct rn_text_t *text);
-/* Set the clipping rectangle in the same logical coordinates as rendered text.
- * Pass NULL to use the full canvas. */
+/* Sets the clipping rectangle in logical pixels. A NULL rectangle restores
+ * clipping to the full canvas. */
 rn_result_t rn_text_set_clip(struct rn_text_t       *text,
                              const struct rn_rect_t *clip);
-/* Release cached glyphs so the text renderer can use another Runara state. */
+/* Releases the cached glyphs in the current atlas so the text renderer can
+ * draw with another Runara state. */
 void rn_text_detach_renderer(struct rn_text_t *text);
-/* Set the device pixel scale used for shaping and rasterization. Positions and
- * layout widths stay in logical pixels. Scale must be greater than zero. */
+/* Sets the number of device pixels per logical pixel for shaping and
+ * rasterization. The scale must be finite and greater than zero. */
 rn_result_t rn_text_set_scale(struct rn_text_t *text, float scale);
-/* Set the color used to render ordinary glyphs. Colored glyphs keep their own
+/* Sets the color of monochrome glyphs. Color glyphs retain their original
  * colors. */
 void rn_text_set_color(struct rn_text_t *text, struct rn_color_t color);
-/* Get the color used to render ordinary glyphs. */
+/* Returns the current color for monochrome glyphs. */
 struct rn_color_t rn_text_color(const struct rn_text_t *text);
-/* Load fallback fonts that will be used across all rendered text runs when an
- * encountered glyph/grapheme is not supported by the primary font that the text
- * is rendered with. */
+/* Replaces the list of fallback font paths used for missing glyphs. The
+ * renderer copies the paths and the optional preferred emoji font path. */
 rn_result_t rn_text_set_fallback_fonts(struct rn_text_t  *text,
                                        const char *const *paths, size_t count,
                                        const char *preferred_emoji);
-/* Register a font at the given path, size and face index and put its handle
- * into *font. The font opens on first use and is not added as a fallback. */
+/* Registers a primary font at the requested pixel size and stores its handle
+ * in *font. The face opens on first use. The fallback list is unchanged. */
 rn_result_t rn_text_load_primary_font(struct rn_text_t *text, const char *path,
                                       uint32_t size, uint32_t index,
                                       rn_text_font_handle_t *font);
-/* Check if the font at the given path and face index supports scalable text.
- * Returns RN_OK if it does and RN_ERROR_INVALID_ARGUMENT if not. */
+/* Returns RN_OK if the specified face is scalable or RN_ERROR_INVALID_ARGUMENT
+ * if it cannot be opened or scaled. */
 rn_result_t rn_text_validate_primary_font(struct rn_text_t *text,
                                           const char *path, uint32_t index);
-/* Register a font at the given path and size, add it to the fallback fonts and
- * put its handle into *font. Uses face index zero. */
+/* Registers face zero at the requested pixel size, adds it to the fallback
+ * list and stores its handle in *font. */
 rn_result_t rn_text_load_font(struct rn_text_t *text, const char *path,
                               uint32_t size, rn_text_font_handle_t *font);
-/* Shape and lay out text with the given options and put the layout into
- * *layout. Release it with rn_text_layout_release when done. */
-rn_result_t rn_text_measure_with_options(
-    struct rn_text_t *text, const char *value, rn_text_font_handle_t font,
-    struct rn_text_layout_options_t options, struct rn_text_layout_t **layout);
-/* Measure text without a wrapping width and put the layout into *layout.
- * Release it with rn_text_layout_release when done. */
-rn_result_t rn_text_measure(struct rn_text_t *text, const char *value,
-                            rn_text_font_handle_t     font,
-                            struct rn_text_layout_t **layout);
-/* Measure the exact glyph bitmap bounds of a text at x and y in logical pixels,
- * including bearings, shaping offsets and device-pixel snapping.
- * Pass FLT_MAX to width for no wrapping. The returned bounds are in
- * absolute coordinates, so their origin can differ from x and y.
- * Text with no visible glyphs returns {x, y, 0, 0}.
- * The most recent bounds are cached with each preserved layout by position
- * and device scale. Note that clipping does not affect measurement.
+
+/* Writes the metrics of one wrapped paragraph to *metrics. Measurement and
+ * rendering share a cached layout. Colors and decorations do not affect
+ * line breaks or dimensions. A count of zero produces empty metrics. */
+rn_result_t rn_text_measure_rich(struct rn_text_t *text,
+                                 const struct rn_text_styled_span_t *spans,
+                                 size_t count, float width,
+                                 struct rn_text_layout_metrics_t *metrics);
+/* Writes the absolute bounds of the glyph bitmaps at (x, y) to *bounds.
+ * Bearings, shaping offsets and device pixel snapping can shift the origin.
+ * Clipping does not affect the result.
+ *
+ * A width of FLT_MAX disables wrapping. Text without visible glyphs has bounds
+ * {x, y, 0, 0}. Each preserved layout caches its most recent bounds by
+ * position and device scale.
  */
 rn_result_t rn_text_measure_exact(struct rn_text_t *text, float x, float y,
                                   const char *value, rn_text_font_handle_t font,
                                   float width, struct rn_rect_t *bounds);
-/* Keep an additional reference to a text layout. */
+
+/* Creates a layout without automatic wrapping. The caller receives a
+ * reference in *layout and releases it with rn_text_layout_release(). */
+rn_result_t rn_text_layout_create(struct rn_text_t *text, const char *value,
+                                  rn_text_font_handle_t font,
+                                  struct rn_text_layout_t **layout);
+/* Creates a layout with the specified wrapping width. The caller receives a
+ * reference in *layout and releases it with rn_text_layout_release(). */
+rn_result_t rn_text_layout_create_with_options(
+    struct rn_text_t *text, const char *value, rn_text_font_handle_t font,
+    struct rn_text_layout_options_t options, struct rn_text_layout_t **layout);
+/* Acquires an additional reference to the layout. */
 void rn_text_layout_retain(struct rn_text_layout_t *layout);
-/* Release a reference to a text layout. Frees it when no references remain. */
+/* Releases one reference to the layout. The last release frees the layout. */
 void rn_text_layout_release(struct rn_text_layout_t *layout);
-/* Put the metrics of the given text layout into *metrics. Dimensions are in
- * logical pixels. */
+/* Writes the layout dimensions and line metrics to *metrics. */
 rn_result_t rn_text_layout_metrics(const struct rn_text_layout_t   *layout,
                                    struct rn_text_layout_metrics_t *metrics);
-/* Lay out text within the given logical width while preserving its structure
- * and source byte offsets. Put the result into *layout and release it with
- * rn_text_preserved_layout_release when done. */
-rn_result_t
-rn_text_preserved_layout(struct rn_text_t *text, const char *value,
-                         rn_text_font_handle_t font, float width,
-                         struct rn_text_preserved_layout_t **layout);
-/* Keep an additional reference to a preserved text layout. */
+
+/* Creates a wrapped layout that preserves whitespace and source byte offsets.
+ * The caller receives a reference in *layout and releases it with
+ * rn_text_preserved_layout_release(). */
+rn_result_t rn_text_preserved_layout_create(
+    struct rn_text_t *text, const char *value, rn_text_font_handle_t font,
+    float width, struct rn_text_preserved_layout_t **layout);
+/* Acquires an additional reference to the preserved layout. */
 void rn_text_preserved_layout_retain(struct rn_text_preserved_layout_t *layout);
-/* Release a reference to a preserved text layout. Frees it when no references
- * remain. */
+/* Releases one reference to the preserved layout. The last release frees the
+ * layout. */
 void rn_text_preserved_layout_release(
     struct rn_text_preserved_layout_t *layout);
-/* Put the metrics of the given preserved text layout into *metrics.
- * Dimensions are in logical pixels. */
+/* Writes the preserved layout dimensions and line metrics to *metrics. */
 rn_result_t rn_text_preserved_layout_metrics(
     const struct rn_text_preserved_layout_t *layout,
     struct rn_text_layout_metrics_t         *metrics);
-/* Put the line at the given zero-based row into *line. The displayed text
- * stays owned by the layout. */
+/* Writes the line at the zero-based row to *line. The layout owns the
+ * displayed string. */
 rn_result_t
 rn_text_preserved_line(const struct rn_text_preserved_layout_t *layout,
                        size_t row, struct rn_text_preserved_line_t *line);
-/* Get the zero-based row containing the given byte offset in the original
- * text. */
+/* Returns the zero-based row containing the source byte offset. */
 size_t rn_text_preserved_row_at(const struct rn_text_preserved_layout_t *layout,
                                 size_t                                   byte);
-/* Map a byte offset in the original text to a byte offset in the displayed
- * text of the given row. */
+/* Maps a source byte offset to a byte offset in the displayed row. */
 size_t rn_text_preserved_display_offset(
     const struct rn_text_preserved_layout_t *layout, size_t row, size_t source);
-/* Map a byte offset in the displayed text of the given row back to a byte
- * offset in the original text. */
+/* Maps a byte offset in the displayed row to a source byte offset. */
 size_t
 rn_text_preserved_source_offset(const struct rn_text_preserved_layout_t *layout,
                                 size_t row, size_t display);
-/* Put the visual caret position at the given UTF-8 byte offset into *x.
- * The position is in logical pixels relative to the start of unwrapped text. */
+/* Writes the visual caret position at the given byte offset to *x, relative to
+ * the start of the unwrapped text. */
 rn_result_t rn_text_caret_x(struct rn_text_t *text, const char *value,
                             rn_text_font_handle_t font, size_t byte, float *x);
-/* Put the byte offset at the given relative x position into *byte. If nearest
- * is true, use the closest caret stop; otherwise use the grapheme under x. */
+/* Writes the byte offset at the relative position x to *byte. When nearest is
+ * true, the result is the closest caret stop. Otherwise it is the start of the
+ * grapheme under x. */
 rn_result_t rn_text_caret_at_x(struct rn_text_t *text, const char *value,
                                rn_text_font_handle_t font, float x,
                                bool nearest, size_t *byte);
-/* Get the visual spans for the selection from start up to, but not including,
- * end. Both are UTF-8 byte offsets. Put the spans into *spans and their number
- * into *count. Free them with rn_text_selection_spans_free when done. */
+/* Returns the visual spans for the byte range [start, end) in *spans and their
+ * number in *count. The caller releases the array with
+ * rn_text_selection_spans_free(). */
 rn_result_t rn_text_selection_spans(struct rn_text_t *text, const char *value,
                                     rn_text_font_handle_t font, size_t start,
                                     size_t end, struct rn_text_span_t **spans,
                                     size_t *count);
-/* Free selection spans returned by rn_text_selection_spans. */
+/* Frees the array returned by rn_text_selection_spans(). */
 void rn_text_selection_spans_free(struct rn_text_span_t *spans);
-/* Find the caret at x and y relative to the start of the preserved layout.
- * Put the original text's byte offset into *byte and the zero-based row into
- * *row. nearest selects the closest caret stop. */
+/* Writes the source byte offset and zero-based row at (x, y) to *byte
+ * and *row. Coordinates are relative to the layout origin. If nearest is
+ * true, the result is the closest caret stop. */
 rn_result_t
 rn_text_preserved_caret_at(struct rn_text_t                        *text,
                            const struct rn_text_preserved_layout_t *layout,
                            rn_text_font_handle_t font, float x, float y,
                            bool nearest, size_t *byte, size_t *row);
-/* Render text at x and y with the given font. Explicit newlines start new
- * lines. Call between rn_begin and rn_end. */
+
+/* All text rendering functions require an active frame between rn_begin()
+ * and rn_end(). Positions and widths are in logical pixels. */
+
+/* Renders text at (x, y) without automatic wrapping. Explicit newlines start
+ * new lines. */
 rn_result_t rn_text_render(struct rn_text_t *text, struct rn_state_t *state,
                            float x, float y, const char *value,
                            rn_text_font_handle_t font);
-/* Render an existing layout at x and y within the given logical width.
- * Center the lines if centered is true; otherwise right-align RTL lines.
- * Call between rn_begin and rn_end. */
+/* Renders an existing layout at (x, y) with each line aligned within the
+ * given width, regardless of text direction. The line breaks stay fixed. */
 rn_result_t rn_text_render_layout(struct rn_text_t  *text,
                                   struct rn_state_t *state, float x, float y,
                                   const struct rn_text_layout_t *layout,
-                                  float width, bool centered);
-/* Lay out and render text at x and y with wrapping at the given logical width.
- * Put the layout into *layout and release it with rn_text_layout_release when
- * done. Call between rn_begin and rn_end. */
+                                  float width, rn_text_alignment_t alignment);
+/* Wraps and renders text at (x, y) using a cached layout. Left-to-right
+ * lines align to the left edge and right-to-left lines to the right edge. */
 rn_result_t rn_text_render_wrapped(struct rn_text_t  *text,
                                    struct rn_state_t *state, float x, float y,
                                    const char           *value,
-                                   rn_text_font_handle_t font, float width,
-                                   struct rn_text_layout_t **layout);
-/* Render wrapped text at x and y, centered within the given logical width.
- * Call between rn_begin and rn_end. */
+                                   rn_text_font_handle_t font, float width);
+/* Wraps and renders text at (x, y) using a cached layout. Each line is
+ * centered horizontally within the given width. */
 rn_result_t rn_text_render_centered(struct rn_text_t  *text,
                                     struct rn_state_t *state, float x, float y,
                                     const char           *value,
                                     rn_text_font_handle_t font, float width);
-/* Render wrapped text at x and y, drawing only complete lines between
- * clip_top and clip_bottom. width is relative to x. Call between rn_begin
- * and rn_end. */
+/* Wraps and renders text at (x, y) using a cached layout. Each line ends
+ * at the right edge of the given width. */
+rn_result_t rn_text_render_right_aligned(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const char *value, rn_text_font_handle_t font, float width);
+/* Renders the spans as one paragraph at (x, y). Words can cross span
+ * boundaries. Each line shares a baseline and aligns within the given
+ * width. The renderer manages the layout internally. */
+rn_result_t rn_text_render_rich(
+    struct rn_text_t *text, struct rn_state_t *state, float x, float y,
+    const struct rn_text_styled_span_t *spans, size_t count, float width,
+    rn_text_alignment_t alignment);
+/* Wraps text at the given width and renders only lines that fit entirely
+ * between clip_top and clip_bottom. The layout starts at (x, y). */
 rn_result_t rn_text_render_viewport(struct rn_text_t  *text,
                                     struct rn_state_t *state, float x, float y,
                                     float clip_top, float clip_bottom,
                                     float width, const char *value,
                                     rn_text_font_handle_t font);
-/* Render a preserved layout at x and y. Call between rn_begin and rn_end. */
+/* Renders an existing preserved layout at (x, y). */
 rn_result_t
 rn_text_render_preserved(struct rn_text_t *text, struct rn_state_t *state,
                          float x, float y,
                          const struct rn_text_preserved_layout_t *layout);
-/* Lay out and render text at x and y within the given logical width while
- * preserving indentation, blank lines, explicit line breaks and tabs (like HTML's white-space: pre).
- * The layout is cached and managed internally. Call between rn_begin and
- * rn_end. */
+/* Wraps and renders text at (x, y) while preserving indentation, blank lines,
+ * explicit line breaks and tabs. The renderer manages the cached layout. */
 rn_result_t rn_text_render_preformatted(struct rn_text_t *text,
                                         struct rn_state_t *state,
                                         float x, float y, const char *value,
                                         rn_text_font_handle_t font,
                                         float width);
-/* Render the selection from start up to, but not including, end in a
- * preserved layout at x and y. start and end are original text byte offsets.
- * Call between rn_begin and rn_end. */
+/* Draws the selection background for the source byte range [start, end) in the
+ * preserved layout at (x, y). */
 rn_result_t rn_text_render_preserved_selection(
     struct rn_text_t *text, struct rn_state_t *state, float x, float y,
     const struct rn_text_preserved_layout_t *layout, rn_text_font_handle_t font,
